@@ -328,4 +328,38 @@ final class LocalMediaArchiveTests: XCTestCase {
     XCTAssertNil(LocalMediaArchive.yearFolder(root.appendingPathComponent("2022年")))
   }
 
+  func testMonthFolderKeepsMatchingFilesInPlaceWithoutNesting() async throws {
+    let parent = try folder()
+    for (folderName, fileName) in [("11", "VID_20261115_120000.jpg"), ("11月", "VID_20261116_120000.jpg")]
+    {
+      let root = parent.appendingPathComponent("2026").appendingPathComponent(folderName)
+      let matching = try image(root, fileName)
+      let otherMonth = try image(root, "VID_20261001_120000.jpg")
+      let nested = try image(root, "other/VID_20261101_120000.jpg")
+      let bytes = try Data(contentsOf: matching)
+      let plan = try await LocalMediaArchive.scan(
+        folder: root, recursive: true, images: true, videos: false, cancellation: .init())
+      XCTAssertEqual(plan.folderYear, 2026, folderName)
+      XCTAssertEqual(plan.folderMonth, 11, folderName)
+      XCTAssertEqual(plan.items.count, 1, folderName)
+      XCTAssertEqual(plan.summary.images, 2, folderName)
+      XCTAssertEqual(plan.summary.otherYears, 1, folderName)
+      XCTAssertEqual(plan.items[0].relativePath, fileName)
+      XCTAssertEqual(plan.destination(plan.items[0], choices: [:]), fileName)
+      XCTAssertFalse(plan.needsProcessing(plan.items[0], choices: [:]))
+      let result = try LocalMediaArchive.apply(plan, choices: [:], cancellation: .init())
+      XCTAssertEqual(result.already, 1, result.issues.map(\.message).joined())
+      XCTAssertEqual(result.moved, 0)
+      XCTAssertFalse(
+        FileManager.default.fileExists(atPath: root.appendingPathComponent("2026").path),
+        folderName)
+      XCTAssertEqual(try Data(contentsOf: matching), bytes)
+      XCTAssertTrue(FileManager.default.fileExists(atPath: otherMonth.path))
+      XCTAssertTrue(FileManager.default.fileExists(atPath: nested.path))
+    }
+    XCTAssertEqual(LocalMediaArchive.monthFolder(parent.appendingPathComponent("2026/11"))?.month, 11)
+    XCTAssertNil(LocalMediaArchive.monthFolder(parent.appendingPathComponent("11")))
+    XCTAssertNil(LocalMediaArchive.monthFolder(parent.appendingPathComponent("2026年/11")))
+  }
+
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -69,11 +70,73 @@ func monthArchiveDate(capture time.Time, modified int64) (time.Time, string) {
 	return time.Time{}, "unknown"
 }
 
+func monthDirectoryNames(month time.Month) []string {
+	return []string{
+		fmt.Sprintf("%02d月", month),
+		fmt.Sprintf("%d月", month),
+		fmt.Sprintf("%02d", month),
+		fmt.Sprintf("%d", month),
+	}
+}
+
+func parseYearName(name string) int {
+	if len(name) != 4 {
+		return 0
+	}
+	for i := 0; i < 4; i++ {
+		if name[i] < '0' || name[i] > '9' {
+			return 0
+		}
+	}
+	year, _ := strconv.Atoi(name)
+	if year < 1 || year > 9999 {
+		return 0
+	}
+	return year
+}
+
+func parseMonthName(name string) int {
+	for month := time.January; month <= time.December; month++ {
+		for _, alias := range monthDirectoryNames(month) {
+			if name == alias {
+				return int(month)
+			}
+		}
+	}
+	return 0
+}
+
+// A destination already named YYYY or YYYY/MM keeps that component and does not
+// nest another year/month layer under itself.
+func archiveDestinationLayout(path string) (year, month int) {
+	base := filepath.Base(path)
+	if year := parseYearName(base); year > 0 {
+		return year, 0
+	}
+	if month := parseMonthName(base); month > 0 {
+		if year := parseYearName(filepath.Base(filepath.Dir(path))); year > 0 {
+			return year, month
+		}
+	}
+	return 0, 0
+}
+
+func (j *DownloadJob) destinationLayout() (year, month int) {
+	if j == nil || j.files == nil {
+		return 0, 0
+	}
+	return archiveDestinationLayout(j.files.Name())
+}
+
 // Only reuse real archive directories. A file or symlink occupying either
 // component is a conflict; never rename it, merge through it or replace it.
 func ensureArchiveDirectory(root *os.Root, directory string) error {
+	directory = filepath.Clean(directory)
+	if directory == "." {
+		return nil
+	}
 	parent := "."
-	components := strings.Split(filepath.Clean(directory), string(filepath.Separator))
+	components := strings.Split(directory, string(filepath.Separator))
 	for _, component := range components {
 		parent = filepath.Join(parent, component)
 		if err := root.Mkdir(parent, 0700); err != nil && !os.IsExist(err) {
@@ -112,8 +175,18 @@ func (j *DownloadJob) archiveMediaPath(item *Item, capture time.Time, captureSou
 }
 
 func (j *DownloadJob) archiveMonthDirectory(date time.Time) (string, error) {
+	layoutYear, layoutMonth := j.destinationLayout()
+	if layoutMonth > 0 && date.Year() == layoutYear && int(date.Month()) == layoutMonth {
+		return ".", nil
+	}
 	year := fmt.Sprintf("%04d", date.Year())
-	canonical := filepath.Join(year, fmt.Sprintf("%02d月", date.Month()))
+	canonicalMonth := fmt.Sprintf("%02d月", date.Month())
+	yearDir := year
+	canonical := filepath.Join(year, canonicalMonth)
+	if layoutYear > 0 && layoutMonth == 0 && date.Year() == layoutYear {
+		yearDir = ""
+		canonical = canonicalMonth
+	}
 	if j.monthDirectories == nil {
 		j.monthDirectories = make(map[string]string)
 	}
@@ -123,13 +196,18 @@ func (j *DownloadJob) archiveMonthDirectory(date time.Time) (string, error) {
 		}
 		return selected, nil
 	}
-	if err := ensureArchiveDirectory(j.files, year); err != nil {
-		return "", err
+	if yearDir != "" {
+		if err := ensureArchiveDirectory(j.files, yearDir); err != nil {
+			return "", err
+		}
 	}
 	var candidates []string
 	seen := make(map[string]bool)
-	for _, name := range []string{fmt.Sprintf("%02d月", date.Month()), fmt.Sprintf("%d月", date.Month()), fmt.Sprintf("%02d", date.Month()), fmt.Sprintf("%d", date.Month())} {
-		path := filepath.Join(year, name)
+	for _, name := range monthDirectoryNames(date.Month()) {
+		path := name
+		if yearDir != "" {
+			path = filepath.Join(yearDir, name)
+		}
 		if seen[path] {
 			continue
 		}

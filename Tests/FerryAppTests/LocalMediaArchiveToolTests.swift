@@ -107,6 +107,34 @@ final class LocalMediaArchiveToolTests: XCTestCase {
         atPath: root.appendingPathComponent("12月/20130607_190722.jpg").path))
   }
 
+  func testMonthFolderPreviewKeepsMatchingFilesAndDoesNotNest() async throws {
+    let parent = try folder()
+    let root = parent.appendingPathComponent("2012").appendingPathComponent("12")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    try FileManager.default.moveItem(
+      at: parent.appendingPathComponent("20121209_015.jpg"),
+      to: root.appendingPathComponent("20121209_015.jpg"))
+    try Data("other month".utf8).write(to: root.appendingPathComponent("20121109_015.jpg"))
+    let nested = root.appendingPathComponent("other")
+    try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+    try Data("nested".utf8).write(to: nested.appendingPathComponent("20121209_015.jpg"))
+    let controller = LocalMediaArchiveController()
+    defer { controller.shutdown() }
+    controller.selectFolder(root)
+    try await waitUntil { !controller.isBusy }
+    XCTAssertEqual(controller.folderYear, 2012)
+    XCTAssertEqual(controller.folderMonth, 12)
+    XCTAssertEqual(controller.alreadyCount, 1)
+    XCTAssertEqual(controller.movingCount, 0)
+    XCTAssertEqual(controller.plan?.summary.otherYears, 1)
+    XCTAssertFalse(controller.canApply)
+    XCTAssertFalse(
+      FileManager.default.fileExists(atPath: root.appendingPathComponent("2012").path))
+    XCTAssertTrue(
+      FileManager.default.fileExists(
+        atPath: root.appendingPathComponent("20121209_015.jpg").path))
+  }
+
   func testPreviewPaginationCoversEveryItemAndResetsWhenPlanChanges() async throws {
     let root = try folder()
     for index in 0..<44 {

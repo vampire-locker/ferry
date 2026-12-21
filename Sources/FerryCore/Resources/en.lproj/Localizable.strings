@@ -473,8 +473,11 @@
 "将移动 %@ 个文件到所选文件夹内的年月目录，同名自动编号。已移动的文件不会因停止而恢复原路径。" = "Move %@ files into year/month folders inside the selected folder, numbering matching names. Stopping does not restore files already moved.";
 "文件名日期" = "Filename date";
 "识别年月为 %@，与目录年份 %@ 不符，保留原位。" = "Identified month %@ does not match folder year %@. Kept in place.";
+"识别年月为 %@，与目录 %@ 不符，保留原位。" = "Identified month %@ does not match folder %@. Kept in place.";
 "已识别年份目录 %@：仅整理根目录文件，直接归入月份；已有子目录保持不动，不同年份保留原位。" = "Year folder %@ detected: only loose files are moved directly into month folders. Existing subfolders and files from other years stay in place.";
+"已识别年月目录 %@：仅整理根目录文件，匹配该月的文件留在当前文件夹，不重复创建年份和月份目录；已有子目录保持不动，其他年月保留原位。" = "Month folder %@ detected: only loose files matching this month stay in the current folder. Year and month folders are not created again. Existing subfolders and files from other months stay in place.";
 "与目录年份不符：%@ 个，已保留原位" = "Different year: %@ files kept in place";
+"与目录年月不符：%@ 个，已保留原位" = "Different month: %@ files kept in place";
 "仅显示前 50 条。" = "Showing the first 50 entries only.";
 "图片/视频归档" = "Photo / Video Archive";
 "按拍摄时间修复图片创建日期，可选同步修改日期。" = "Restore photo creation dates from capture dates, with optional modification date repair.";

@@ -57,7 +57,14 @@ final class LocalMediaArchiveController: ObservableObject {
   private var revision = 0
   private var scanningOperation = false
 
-  var folderYear: Int? { isRenaming ? nil : folder.flatMap(LocalMediaArchive.yearFolder) }
+  var folderYear: Int? {
+    isRenaming
+      ? nil
+      : folder.flatMap { LocalMediaArchive.monthFolder($0)?.year ?? LocalMediaArchive.yearFolder($0) }
+  }
+  var folderMonth: Int? {
+    isRenaming ? nil : folder.flatMap { LocalMediaArchive.monthFolder($0)?.month }
+  }
   var isBusy: Bool { phase == .scanning || phase == .applying || phase == .stopping }
   var isScanning: Bool { phase == .scanning || phase == .stopping && scanningOperation }
   var canApply: Bool { phase == .ready && selectedCount > 0 && unresolvedCount == 0 }

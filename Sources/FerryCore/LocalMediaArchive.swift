@@ -99,6 +99,7 @@ public struct MediaArchivePlan: Sendable {
   public let directories: [MediaArchiveDirectory]
   public let summary: MediaArchiveSummary
   public let folderYear: Int?
+  public let folderMonth: Int?
   public let skippedYearItems: [PhotoRepairIssue]
   fileprivate let device: Int32
   fileprivate let inode: UInt64
@@ -109,7 +110,8 @@ public struct MediaArchivePlan: Sendable {
     }
     let directory = byMonth[item.month.id]
     guard let path = choices[item.month.id] ?? directory?.defaultPath else { return nil }
-    return path + "/" + item.parts.last!
+    let name = item.parts.last!
+    return path.isEmpty ? name : path + "/" + name
   }
   public func needsProcessing(_ item: MediaArchiveItem, choices: [String: String]) -> Bool {
     destination(item, choices: choices) != item.relativePath
@@ -165,6 +167,25 @@ public enum LocalMediaArchive {
     return year
   }
 
+  public static func monthDirectoryNames(_ month: Int) -> [String] {
+    [
+      String(format: "%02d月", month), "\(month)月",
+      String(format: "%02d", month), "\(month)",
+    ]
+  }
+
+  public static func parseMonthName(_ name: String) -> Int? {
+    (1...12).first { monthDirectoryNames($0).contains(name) }
+  }
+
+  /// A selected month folder already supplies both year and month components.
+  public static func monthFolder(_ folder: URL) -> (year: Int, month: Int)? {
+    guard let month = parseMonthName(folder.lastPathComponent),
+      let year = yearFolder(folder.deletingLastPathComponent())
+    else { return nil }
+    return (year, month)
+  }
+
   public static func scan(
     folder: URL, recursive: Bool, images: Bool, videos: Bool,
     operation: LocalMediaOperation = .archive,
@@ -178,7 +199,9 @@ public enum LocalMediaArchive {
     defer { close(root) }
     let rootInfo = try LocalImageFiles.checkedStat(root)
     let rootParts = folder.standardizedFileURL.pathComponents
-    let folderYear = operation == .archive ? yearFolder(folder) : nil
+    let folderMonthInfo = operation == .archive ? monthFolder(folder) : nil
+    let folderYear = folderMonthInfo.map(\.year) ?? (operation == .archive ? yearFolder(folder) : nil)
+    let folderMonth = folderMonthInfo.map(\.month)
     let dateTolerance = max(0.000001, try ArchiveFileMove.dateTolerance(root))
     // Existing month directories are already organized; only collect loose root files.
     let scanRecursively = recursive && folderYear == nil
@@ -334,17 +357,25 @@ public enum LocalMediaArchive {
           summary.failed += 1
           continue
         }
-        if let folderYear, let month, month.year != folderYear {
-          summary.otherYears += 1
-          summary.skipped += 1
-          if skippedYearItems.count < 50 {
-            skippedYearItems.append(
-              .init(
-                path: parts.joined(separator: "/"),
-                message:
-                  L10n.text("识别年月为 \(month.id)，与目录年份 \(folderYear) 不符，保留原位。")))
+        if let folderYear {
+          let matchesYear = month.map { $0.year == folderYear } ?? false
+          let matchesMonth = folderMonth.map { month?.month == $0 } ?? true
+          if !matchesYear || !matchesMonth {
+            summary.otherYears += 1
+            summary.skipped += 1
+            if skippedYearItems.count < 50 {
+              let identified = month?.id ?? L10n.text("日期未知")
+              let expected =
+                folderMonth.map { String(format: "%04d/%02d月", folderYear, $0) } ?? "\(folderYear)"
+              skippedYearItems.append(
+                .init(
+                  path: parts.joined(separator: "/"),
+                  message: folderMonth == nil
+                    ? L10n.text("识别年月为 \(identified)，与目录年份 \(expected) 不符，保留原位。")
+                    : L10n.text("识别年月为 \(identified)，与目录 \(expected) 不符，保留原位。")))
+            }
+            continue
           }
-          continue
         }
         items.append(
           .init(
@@ -366,10 +397,10 @@ public enum LocalMediaArchive {
       guard month.year > 0 else {
         return .init(month: month, candidates: [], proposedPath: month.id)
       }
-      let names = [
-        String(format: "%02d月", month.month), "\(month.month)月",
-        String(format: "%02d", month.month), "\(month.month)",
-      ]
+      let names = monthDirectoryNames(month.month)
+      if folderMonth != nil {
+        return .init(month: month, candidates: [], proposedPath: "")
+      }
       let prefix = folderYear == month.year ? "" : String(format: "%04d/", month.year)
       var seen = Set<String>()
       var candidates: [String] = []
@@ -390,7 +421,7 @@ public enum LocalMediaArchive {
     return .init(
       operation: operation, folder: folder, items: items, directories: directories,
       summary: summary,
-      folderYear: folderYear, skippedYearItems: skippedYearItems,
+      folderYear: folderYear, folderMonth: folderMonth, skippedYearItems: skippedYearItems,
       device: rootInfo.st_dev, inode: rootInfo.st_ino,
       byMonth: Dictionary(uniqueKeysWithValues: directories.map { ($0.id, $0) }))
   }

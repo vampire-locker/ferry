@@ -529,8 +529,19 @@ func (j *DownloadJob) restoreJournal(ctx context.Context) error {
 			parent := filepath.Dir(target)
 			parts := strings.Split(parent, string(filepath.Separator))
 			date, parseErr := time.Parse(time.RFC3339Nano, item.ArchiveDate)
-			if len(parts) == 2 && parseErr == nil {
-				j.monthDirectories[filepath.Join(parts[0], fmt.Sprintf("%02d月", date.Month()))] = parent
+			if parseErr == nil {
+				layoutYear, layoutMonth := j.destinationLayout()
+				canonical := fmt.Sprintf("%02d月", date.Month())
+				switch {
+				case layoutMonth > 0:
+					if parent == "." {
+						j.monthDirectories["."] = "."
+					}
+				case layoutYear > 0 && layoutMonth == 0 && len(parts) == 1 && parts[0] != ".":
+					j.monthDirectories[canonical] = parent
+				case len(parts) == 2:
+					j.monthDirectories[filepath.Join(parts[0], canonical)] = parent
+				}
 			}
 		}
 		validBytes += int64(len(line))

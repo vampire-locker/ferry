@@ -248,6 +248,70 @@ func TestMonthArchivePathConflictsPreserveExistingEntries(t *testing.T) {
 	}
 }
 
+func TestArchiveDestinationLayoutRecognizesYearAndMonthFolders(t *testing.T) {
+	cases := []struct {
+		path        string
+		year, month int
+	}{
+		{"/photos/2026", 2026, 0},
+		{"/photos/2026/11", 2026, 11},
+		{"/photos/2026/11月", 2026, 11},
+		{"/photos/2026/01", 2026, 1},
+		{"/photos/2026/1月", 2026, 1},
+		{"/photos/11", 0, 0},
+		{"/photos/11月", 0, 0},
+		{"/photos/vacation", 0, 0},
+		{"/photos/2026年/11", 0, 0},
+	}
+	for _, tc := range cases {
+		year, month := archiveDestinationLayout(tc.path)
+		if year != tc.year || month != tc.month {
+			t.Fatalf("%s: got %d/%d want %d/%d", tc.path, year, month, tc.year, tc.month)
+		}
+	}
+}
+
+func TestMonthArchiveDoesNotNestWhenDestinationIsYearOrMonthFolder(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		parts  []string
+		want   string
+		nested string
+	}{
+		{name: "month-numeric", parts: []string{"2022", "02"}, want: "same.jpg", nested: "2022"},
+		{name: "month-label", parts: []string{"2022", "02月"}, want: "same.jpg", nested: "2022"},
+		{name: "year", parts: []string{"2022"}, want: "02月/same.jpg", nested: "2022"},
+		{name: "unrelated-month", parts: []string{"11"}, want: "2022/02月/same.jpg", nested: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			destination := filepath.Join(append([]string{t.TempDir()}, tc.parts...)...)
+			if err := os.MkdirAll(destination, 0700); err != nil {
+				t.Fatal(err)
+			}
+			f := archiveFixture(t)
+			output, err := engine(f).Download(context.Background(), Request{
+				StorageID: 1, ObjectIDs: []uint32{2}, Destination: destination,
+				DownloadLayout: "direct", ReportDirectory: t.TempDir(), ArchivePhotosByMonth: true,
+			}, "synthetic")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if output != destination {
+				t.Fatalf("output=%s destination=%s", output, destination)
+			}
+			saved := filepath.Join(destination, tc.want)
+			if data, err := os.ReadFile(saved); err != nil || !bytes.Equal(data, f.data[2]) {
+				t.Fatalf("saved %s: %v", saved, err)
+			}
+			if tc.nested != "" {
+				if _, err := os.Stat(filepath.Join(destination, tc.nested)); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("nested extra %s under %s", tc.nested, destination)
+				}
+			}
+		})
+	}
+}
+
 func TestMonthArchiveCancellationKeepsCompletedFiles(t *testing.T) {
 	f := archiveFixture(t)
 	destination := t.TempDir()

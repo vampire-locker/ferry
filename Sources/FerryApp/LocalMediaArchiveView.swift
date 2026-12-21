@@ -56,8 +56,17 @@ struct LocalMediaArchiveView: View {
               .disabled(controller.folderYear != nil)
             }
             if let year = controller.folderYear {
-              Text(L10n.text("已识别年份目录 \(year)：仅整理根目录文件，直接归入月份；已有子目录保持不动，不同年份保留原位。"))
+              if let month = controller.folderMonth {
+                Text(
+                  L10n.text(
+                    "已识别年月目录 \(String(format: "%04d/%02d月", year, month))：仅整理根目录文件，匹配该月的文件留在当前文件夹，不重复创建年份和月份目录；已有子目录保持不动，其他年月保留原位。"
+                  )
+                )
                 .font(.caption).foregroundStyle(.secondary)
+              } else {
+                Text(L10n.text("已识别年份目录 \(year)：仅整理根目录文件，直接归入月份；已有子目录保持不动，不同年份保留原位。"))
+                  .font(.caption).foregroundStyle(.secondary)
+              }
             }
             Text(
               controller.isRenaming
@@ -156,7 +165,11 @@ struct LocalMediaArchiveView: View {
           )
           .font(.subheadline.weight(.medium))
           if plan.summary.otherYears > 0 {
-            GroupBox(L10n.text("与目录年份不符：\(plan.summary.otherYears) 个，已保留原位")) {
+            GroupBox(
+              L10n.text(
+                plan.folderMonth == nil
+                  ? "与目录年份不符：\(plan.summary.otherYears) 个，已保留原位"
+                  : "与目录年月不符：\(plan.summary.otherYears) 个，已保留原位")) {
               VStack(alignment: .leading, spacing: 6) {
                 ForEach(plan.skippedYearItems) { issue in
                   Text("\(issue.path) · \(issue.message)").font(.caption).textSelection(.enabled)
