@@ -1,3 +1,4 @@
+import FerryCore
 import Foundation
 
 enum DownloadDestination {
@@ -18,6 +19,10 @@ enum DownloadDestination {
 
   static func isValidPath(_ path: String) -> Bool {
     path.hasPrefix("/") && !path.contains("\0")
+  }
+
+  static func saveLocationLabel(_ url: URL) -> String {
+    L10n.text("保存到 \(url.path)")
   }
 
   static func isAvailable(_ url: URL) -> Bool {

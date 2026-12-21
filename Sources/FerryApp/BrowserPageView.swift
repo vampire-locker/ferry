@@ -365,13 +365,15 @@ struct BrowserPageView: View {
   }
 
   private var downloadBar: some View {
-    HStack(spacing: 16) {
+    HStack(alignment: .top, spacing: 12) {
       Image(systemName: "folder.badge.gearshape").foregroundStyle(.secondary)
+        .padding(.top, 2)
       VStack(alignment: .leading, spacing: 4) {
-        Text(L10n.text("保存到 \(model.destination.lastPathComponent)")).font(
-          .subheadline.weight(.medium)
-        )
-        .help(model.destination.path)
+        Text(DownloadDestination.saveLocationLabel(model.destination))
+          .font(.subheadline.weight(.medium))
+          .fixedSize(horizontal: false, vertical: true)
+          .textSelection(.enabled)
+          .help(model.destination.path)
         Toggle(
           L10n.text("为本次下载创建文件夹"),
           isOn: Binding(
@@ -380,8 +382,12 @@ struct BrowserPageView: View {
         .toggleStyle(.checkbox).font(.caption)
         .help(L10n.text("默认直接保存到所选位置；同名文件会询问处理方式。"))
       }
-      Button(L10n.text("更改…")) { model.chooseDestination() }.disabled(model.busy)
-      Spacer(minLength: 0)
+      .frame(minWidth: 80, maxWidth: .infinity, alignment: .leading)
+      Button(L10n.text("选择文件夹…")) { model.chooseDestination() }
+        .fixedSize()
+        .disabled(model.busy)
+        .layoutPriority(1)
+        .accessibilityIdentifier("choose-destination")
       Button {
         model.download()
       } label: {
@@ -397,6 +403,8 @@ struct BrowserPageView: View {
       }
       .buttonStyle(.borderedProminent).controlSize(.large)
       .disabled(model.fileActionsBlocked || model.selection.isEmpty)
+      .fixedSize()
+      .layoutPriority(1)
     }.padding(20)
   }
 

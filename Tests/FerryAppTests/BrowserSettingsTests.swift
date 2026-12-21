@@ -1,5 +1,7 @@
+import AppKit
 import FerryCore
 import Foundation
+import SwiftUI
 import XCTest
 
 @testable import FerryApp
@@ -74,6 +76,40 @@ final class BrowserSettingsTests: XCTestCase {
     reopened.setDestination(URL(string: "https://example.com/photos")!)
     XCTAssertEqual(reopened.destination.path, directory.path)
     XCTAssertEqual(preferences.string(forKey: DownloadDestination.preferenceKey), directory.path)
+  }
+
+  func testSaveLocationLabelShowsTheFullDirectoryPath() throws {
+    let url = URL(
+      fileURLWithPath: "/Volumes/wxx_4T/家庭相册备份/2026/11月/已经整理过的照片", isDirectory: true)
+    let label = DownloadDestination.saveLocationLabel(url)
+    XCTAssertEqual(label, L10n.text("保存到 \(url.path)"))
+    XCTAssertNotEqual(label, L10n.text("保存到 \(url.lastPathComponent)"))
+    let domain = "ferry-save-location-label-\(UUID().uuidString)"
+    let preferences = UserDefaults(suiteName: domain)!
+    defer { preferences.removePersistentDomain(forName: domain) }
+    let model = AppModel(
+      runner: SelectionEngine(), preferences: preferences, destinationIsAvailable: { _ in true })
+    defer { model.shutdown() }
+    model.setDestination(url)
+    _ = NSApplication.shared
+    let window = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 720, height: 640), styleMask: [.titled],
+      backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    let host = NSHostingView(rootView: BrowserPageView(model: model))
+    window.contentView = host
+    defer {
+      window.contentView = nil
+      window.close()
+    }
+    host.layoutSubtreeIfNeeded()
+    let texts = accessibilityTexts(in: host)
+    XCTAssertTrue(
+      texts.contains(where: { $0.contains(url.path) && !$0.contains("…") }),
+      "Download bar must wrap the full folder path, got \(texts)")
+    let pickerRings = focusRings(in: host).filter { $0.width >= 40 && $0.height >= 20 }
+    XCTAssertGreaterThanOrEqual(
+      pickerRings.count, 2, "Download bar must keep the folder picker and download buttons visible")
   }
 
   func testUnavailableSavedLocationIsRetainedAndRecoversWithoutRedirecting() throws {
@@ -335,5 +371,31 @@ final class BrowserSettingsTests: XCTestCase {
     model.busy = false
     model.entries = []
     XCTAssertTrue(model.selection.isEmpty)
+  }
+
+  private func accessibilityTexts(in view: NSView) -> [String] {
+    var texts: [String] = []
+    func visit(_ view: NSView) {
+      if let field = view as? NSTextField, !field.stringValue.isEmpty {
+        texts.append(field.stringValue)
+      }
+      if let label = view.accessibilityLabel(), !label.isEmpty { texts.append(label) }
+      if let value = view.accessibilityValue() as? String, !value.isEmpty { texts.append(value) }
+      for child in view.subviews { visit(child) }
+    }
+    visit(view)
+    return texts
+  }
+
+  private func focusRings(in view: NSView) -> [CGSize] {
+    var sizes: [CGSize] = []
+    func visit(_ view: NSView) {
+      if String(describing: type(of: view)).contains("FocusRingView") {
+        sizes.append(view.frame.size)
+      }
+      for child in view.subviews { visit(child) }
+    }
+    visit(view)
+    return sizes
   }
 }
