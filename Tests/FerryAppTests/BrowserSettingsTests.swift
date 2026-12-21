@@ -107,9 +107,17 @@ final class BrowserSettingsTests: XCTestCase {
     XCTAssertTrue(
       texts.contains(where: { $0.contains(url.path) && !$0.contains("…") }),
       "Download bar must wrap the full folder path, got \(texts)")
-    let pickerRings = focusRings(in: host).filter { $0.width >= 40 && $0.height >= 20 }
+    let pathFrame = try XCTUnwrap(
+      pathFrames(in: host, containing: url.path).min { $0.width * $0.height < $1.width * $1.height },
+      "Download bar must expose the full path as its own text field")
+    XCTAssertTrue(host.bounds.contains(pathFrame), "Path frame \(pathFrame) leaves the page")
+    let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+    host.cacheDisplay(in: host.bounds, to: bitmap)
+    let runs = buttonRuns(in: bitmap, host: host, beside: pathFrame)
     XCTAssertGreaterThanOrEqual(
-      pickerRings.count, 2, "Download bar must keep the folder picker and download buttons visible")
+      runs.count, 2,
+      "Download bar must keep the folder picker and download buttons visible, runs \(runs)")
+    XCTAssertTrue(runs.allSatisfy { $0 >= 40 }, "Download buttons must keep their width, runs \(runs)")
   }
 
   func testUnavailableSavedLocationIsRetainedAndRecoversWithoutRedirecting() throws {
@@ -387,15 +395,72 @@ final class BrowserSettingsTests: XCTestCase {
     return texts
   }
 
-  private func focusRings(in view: NSView) -> [CGSize] {
-    var sizes: [CGSize] = []
+  private func buttonRuns(in bitmap: NSBitmapImageRep, host: NSView, beside pathFrame: CGRect)
+    -> [CGFloat]
+  {
+    let scaleX = CGFloat(bitmap.pixelsWide) / host.bounds.width
+    let scaleY = CGFloat(bitmap.pixelsHigh) / host.bounds.height
+    func color(at point: CGPoint, flipped: Bool) -> NSColor? {
+      let x = min(bitmap.pixelsWide - 1, max(0, Int((point.x * scaleX).rounded())))
+      let yFromBottom = min(bitmap.pixelsHigh - 1, max(0, Int((point.y * scaleY).rounded())))
+      let y = flipped ? bitmap.pixelsHigh - 1 - yFromBottom : yFromBottom
+      return bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB)
+    }
+    func distance(_ lhs: NSColor, _ rhs: NSColor) -> CGFloat {
+      let red = lhs.redComponent - rhs.redComponent
+      let green = lhs.greenComponent - rhs.greenComponent
+      let blue = lhs.blueComponent - rhs.blueComponent
+      return (red * red + green * green + blue * blue).squareRoot()
+    }
+    let background = color(at: CGPoint(x: 8, y: 8), flipped: false) ?? .windowBackgroundColor
+    func contrast(flipped: Bool) -> Int {
+      var hits = 0
+      var x = pathFrame.minX + 4
+      while x < pathFrame.maxX - 4 {
+        if let sample = color(at: CGPoint(x: x, y: pathFrame.midY), flipped: flipped),
+          distance(sample, background) > 0.25
+        {
+          hits += 1
+        }
+        x += 2
+      }
+      return hits
+    }
+    let flipped = contrast(flipped: true) > contrast(flipped: false)
+    var runs: [CGFloat] = []
+    var runStart: CGFloat?
+    var x = pathFrame.maxX + 8
+    let end = host.bounds.width - 2
+    func closeRun(at x: CGFloat) {
+      if let start = runStart, x - start >= 40 { runs.append(x - start) }
+      runStart = nil
+    }
+    while x < end {
+      let isContent = color(at: CGPoint(x: x, y: pathFrame.midY), flipped: flipped).map {
+        distance($0, background) > 0.25
+      } ?? false
+      if isContent {
+        if runStart == nil { runStart = x }
+      } else if runStart != nil {
+        closeRun(at: x)
+      }
+      x += 1
+    }
+    closeRun(at: end)
+    return runs
+  }
+
+  private func pathFrames(in host: NSView, containing path: String) -> [CGRect] {
+    var frames: [CGRect] = []
     func visit(_ view: NSView) {
-      if String(describing: type(of: view)).contains("FocusRingView") {
-        sizes.append(view.frame.size)
+      if let field = view as? NSTextField, field.stringValue.contains(path),
+        !field.stringValue.contains("…")
+      {
+        frames.append(view.convert(view.bounds, to: host))
       }
       for child in view.subviews { visit(child) }
     }
-    visit(view)
-    return sizes
+    visit(host)
+    return frames
   }
 }
