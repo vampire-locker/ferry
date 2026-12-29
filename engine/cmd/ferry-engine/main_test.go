@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"ferry.local/engine/internal/transfer"
+	"fmt"
+	"github.com/ganeshrvel/go-mtpfs/mtp"
+	"github.com/ganeshrvel/usb"
 	"reflect"
 	"testing"
 )
@@ -64,5 +67,24 @@ func TestPrivilegedDiagnosticsStayOnTheEventChannel(t *testing.T) {
 	n, err := writer.Write(line)
 	if err != nil || n != len(line) || len(events) != 1 || events[0].Type != "diagnostic" || events[0].Message != string(line) {
 		t.Fatalf("diagnostic=%v bytes=%d error=%v", events, n, err)
+	}
+}
+
+func TestClassifyErrorStateIdentifiesUSBBusyWithoutMaskingAuthorizationOrCancel(t *testing.T) {
+	if got := classifyErrorState(fmt.Errorf("claim: %w", usb.ERROR_ACCESS), nil); got != "usb_busy" {
+		t.Fatalf("ERROR_ACCESS classified as %q", got)
+	}
+	if got := classifyErrorState(fmt.Errorf("open: %w", usb.ERROR_BUSY), nil); got != "usb_busy" {
+		t.Fatalf("ERROR_BUSY classified as %q", got)
+	}
+	authErr := &mtp.DriverAuthorizationError{Cause: usb.ERROR_ACCESS}
+	if got := classifyErrorState(authErr, nil); got != "authorization_denied" {
+		t.Fatalf("DriverAuthorizationError classified as %q", got)
+	}
+	if got := classifyErrorState(usb.ERROR_BUSY, context.Canceled); got != "cancelled" {
+		t.Fatalf("cancelled classified as %q", got)
+	}
+	if got := classifyErrorState(errors.New("other"), nil); got != "failed" {
+		t.Fatalf("generic error classified as %q", got)
 	}
 }

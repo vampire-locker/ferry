@@ -32,7 +32,9 @@ final class PhotoDateRepairController: ObservableObject {
   @Published private(set) var videos = true
   @Published private(set) var allowFilename = true
   @Published private(set) var allowDateOnly = true
+  @Published private(set) var allowUnixTimestamp = true
   @Published private(set) var repairModificationDate = false
+  var onSelectFolder: ((URL) -> Void)?
   private var cancellation: PhotoRepairCancellation?
   private var worker: Task<Void, Never>?
   private var revision = 0
@@ -45,11 +47,13 @@ final class PhotoDateRepairController: ObservableObject {
   func selectFolder(_ url: URL) {
     guard !isBusy, url.isFileURL else { return }
     folder = url
+    onSelectFolder?(url)
     scan()
   }
 
   func setOptions(
     recursive: Bool? = nil, allowFilename: Bool? = nil, allowDateOnly: Bool? = nil,
+    allowUnixTimestamp: Bool? = nil,
     repairModificationDate: Bool? = nil, images: Bool? = nil, videos: Bool? = nil
   ) {
     guard !isBusy else { return }
@@ -58,6 +62,7 @@ final class PhotoDateRepairController: ObservableObject {
     if let videos { self.videos = videos }
     if let allowFilename { self.allowFilename = allowFilename }
     if let allowDateOnly { self.allowDateOnly = allowDateOnly }
+    if let allowUnixTimestamp { self.allowUnixTimestamp = allowUnixTimestamp }
     if let repairModificationDate { self.repairModificationDate = repairModificationDate }
     plan = nil
     result = nil
@@ -76,6 +81,7 @@ final class PhotoDateRepairController: ObservableObject {
     let videos = videos
     let filename = allowFilename
     let dateOnly = allowDateOnly
+    let unixTimestamp = allowUnixTimestamp
     let repairModificationDate = repairModificationDate
     scanningOperation = true
     let delivery = PhotoRepairProgressDelivery(self, revision: revision)
@@ -87,6 +93,7 @@ final class PhotoDateRepairController: ObservableObject {
     let work = Task.detached(priority: .utility) {
       try await PhotoDateRepair.scan(
         folder: folder, recursive: recursive, allowFilename: filename, allowDateOnly: dateOnly,
+        allowUnixTimestamp: unixTimestamp,
         repairModificationDate: repairModificationDate, images: images, videos: videos,
         cancellation: token
       ) { value in

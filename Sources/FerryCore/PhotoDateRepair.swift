@@ -20,12 +20,13 @@ public final class PhotoRepairCancellation: @unchecked Sendable {
 }
 
 public enum PhotoRepairDateSource: Sendable, Equatable {
-  case exif, videoMetadata, filenameTime, filenameDay
+  case exif, videoMetadata, filenameTime, filenameTimestamp, filenameDay
   public var title: String {
     switch self {
     case .exif: return L10n.text("EXIF 拍摄时间")
     case .videoMetadata: return L10n.text("视频拍摄元数据")
     case .filenameTime: return L10n.text("文件名日期时间")
+    case .filenameTimestamp: return L10n.text("文件名时间戳")
     case .filenameDay: return L10n.text("文件名仅含日期（00:00）")
     }
   }
@@ -83,6 +84,7 @@ public struct PhotoRepairSummary: Sendable {
   public var fromExif = 0
   public var fromVideoMetadata = 0
   public var fromFilenameTime = 0
+  public var fromFilenameTimestamp = 0
   public var fromFilenameDay = 0
   public init() {}
 }
@@ -140,6 +142,7 @@ public enum PhotoDateRepair {
 
   public static func scan(
     folder: URL, recursive: Bool, allowFilename: Bool, allowDateOnly: Bool,
+    allowUnixTimestamp: Bool = true,
     repairModificationDate: Bool = false, images: Bool = true, videos: Bool = true,
     cancellation: PhotoRepairCancellation,
     progress: @Sendable (PhotoRepairProgress) -> Void = { _ in }
@@ -253,7 +256,8 @@ public enum PhotoDateRepair {
         let inferred =
           captured == nil && allowFilename
           ? dateFromFilename(
-            url.lastPathComponent, allowDateOnly: allowDateOnly, timeZone: timeZone) : nil
+            url.lastPathComponent, allowDateOnly: allowDateOnly,
+            allowUnixTimestamp: allowUnixTimestamp, timeZone: timeZone) : nil
         guard let date = captured ?? inferred?.date else {
           summary.noDate += 1
           continue
@@ -275,6 +279,7 @@ public enum PhotoDateRepair {
         case .exif: summary.fromExif += 1
         case .videoMetadata: summary.fromVideoMetadata += 1
         case .filenameTime: summary.fromFilenameTime += 1
+        case .filenameTimestamp: summary.fromFilenameTimestamp += 1
         case .filenameDay: summary.fromFilenameDay += 1
         }
         items.append(
@@ -383,7 +388,7 @@ public enum PhotoDateRepair {
     var created: timespec
     var modified: timespec
   }
-  private static func setCreationDate(_ fd: Int32, _ date: timespec) throws {
+  static func setCreationDate(_ fd: Int32, _ date: timespec) throws {
     var attributes = attrlist()
     attributes.bitmapcount = UInt16(ATTR_BIT_MAP_COUNT)
     attributes.commonattr = UInt32(ATTR_CMN_CRTIME)
@@ -392,7 +397,7 @@ public enum PhotoDateRepair {
       throw systemError()
     }
   }
-  private static func setDates(_ fd: Int32, created: timespec, modified: timespec) throws {
+  static func setDates(_ fd: Int32, created: timespec, modified: timespec) throws {
     var attributes = attrlist()
     attributes.bitmapcount = UInt16(ATTR_BIT_MAP_COUNT)
     attributes.commonattr = UInt32(ATTR_CMN_CRTIME) | UInt32(ATTR_CMN_MODTIME)
@@ -454,7 +459,8 @@ public enum PhotoDateRepair {
   }
 
   public static func dateFromFilename(
-    _ name: String, allowDateOnly: Bool, timeZone: TimeZone = .current
+    _ name: String, allowDateOnly: Bool, allowUnixTimestamp: Bool = true,
+    timeZone: TimeZone = .current
   ) -> (date: Date, source: PhotoRepairDateSource)? {
     let name = (name as NSString).deletingPathExtension as NSString
     let matches = filenameClock.matches(
@@ -476,6 +482,39 @@ public enum PhotoDateRepair {
       }
       return (date, .filenameTime)
     }
+    if allowUnixTimestamp {
+      let unixMatches = filenameUnixMillis.matches(
+        in: name as String, range: NSRange(location: 0, length: name.length))
+      if !unixMatches.isEmpty {
+        // Valid smartphone/WeChat Unix millisecond window: 2005-01-01 ..< 2040-01-01 UTC.
+        let minMillis: Int64 = 1_104_537_600_000
+        let maxMillis: Int64 = 2_208_988_800_000
+        var secondsSet = Set<Int64>()
+        var allValid = true
+        for match in unixMatches {
+          let raw = name.substring(with: match.range(at: 1))
+          guard let ms = Int64(raw), ms >= minMillis, ms < maxMillis else {
+            allValid = false
+            break
+          }
+          // Truncate to whole seconds so subsequent rename rescans stay idempotent.
+          secondsSet.insert(ms / 1000)
+        }
+        if allValid, secondsSet.count == 1, let seconds = secondsSet.first {
+          let candidate = Date(timeIntervalSince1970: Double(seconds))
+          if let dayDate = dayDates.first {
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = timeZone
+            let dayParts = calendar.dateComponents([.year, .month, .day], from: dayDate)
+            let unixParts = calendar.dateComponents([.year, .month, .day], from: candidate)
+            guard dayParts == unixParts else { return nil }
+          }
+          return (candidate, .filenameTimestamp)
+        } else if secondsSet.count > 1 {
+          return nil
+        }
+      }
+    }
     guard allowDateOnly else { return nil }
     guard !days.isEmpty, let date = dayDates.first else { return nil }
     return (date, .filenameDay)
@@ -487,6 +526,8 @@ public enum PhotoDateRepair {
   )
   private static let filenameDay = try! NSRegularExpression(
     pattern: #"(?<!\d)((?:19|20)\d{2})[-_.]?(\d{2})[-_.]?(\d{2})(?!\d)"#)
+  private static let filenameUnixMillis = try! NSRegularExpression(
+    pattern: #"(?<!\d)(1\d{12}|2[01]\d{11})(?!\d)"#)
 
   private final class MetadataReader {
     let fd: Int32
@@ -510,7 +551,7 @@ public enum PhotoDateRepair {
     }
   }
 
-  private static func readExif(
+  static func readExif(
     _ fd: Int32, cancellation: PhotoRepairCancellation, timeZone: TimeZone
   ) -> Date? {
     guard let exif = readExifProperties(fd, cancellation: cancellation),
@@ -605,6 +646,15 @@ public enum PhotoDateRepair {
       try? setDates(fd, created: before.st_birthtimespec, modified: before.st_mtimespec)
       throw EngineFailure(L10n.text("日期同步失败，已尝试恢复原日期：\(error.localizedDescription)"))
     }
+  }
+
+  static func readAssetIdentifier(_ fd: Int32, cancellation: PhotoRepairCancellation) -> String? {
+    guard let properties = readImageProperties(fd, cancellation: cancellation),
+      let maker = properties[kCGImagePropertyMakerAppleDictionary as String] as? [String: Any],
+      let value = maker["17"] as? String
+    else { return nil }
+    let trimmed = value.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\0")))
+    return trimmed.isEmpty ? nil : trimmed
   }
 
   private static func readExifProperties(_ fd: Int32, cancellation: PhotoRepairCancellation)

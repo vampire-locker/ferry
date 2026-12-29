@@ -1,6 +1,8 @@
 #!/bin/bash
 set -euo pipefail
 source "$(dirname "$0")/environment.sh"
+python3 "$FERRY_ROOT/scripts/check_localization.py"
+python3 "$FERRY_ROOT/scripts/check_release.py" versions
 TEST_BUILD_DIR="${FERRY_TEST_BUILD_DIR:-$FERRY_ROOT/.build}"
 mkdir -p "$TEST_BUILD_DIR"
 "$FERRY_ROOT/scripts/prepare-deps.sh"

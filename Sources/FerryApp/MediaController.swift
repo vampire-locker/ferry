@@ -13,6 +13,9 @@ enum BrowserViewMode: String, CaseIterable {
 final class MediaController: ObservableObject {
   @Published var previewEntry: RemoteEntry?
   @Published private(set) var previewURL: URL?
+  @Published private(set) var previewCompanionURL: URL?
+  @Published private(set) var previewMotionVideoURL: URL?
+  @Published private(set) var previewMotionInfo: MotionPhotoInfo?
   @Published private(set) var previewError: String?
   @Published private(set) var previewBytes: Int64 = 0
   @Published private(set) var previewTotal: Int64 = 0
@@ -116,6 +119,9 @@ final class MediaController: ObservableObject {
     cancelWorker()
     previewEntry = nil
     previewURL = nil
+    previewCompanionURL = nil
+    previewMotionVideoURL = nil
+    previewMotionInfo = nil
     discardTemporaryFiles(after: worker)
   }
 
@@ -161,6 +167,9 @@ final class MediaController: ObservableObject {
     cancelWorker()
     previewEntry = nil
     previewURL = nil
+    previewCompanionURL = nil
+    previewMotionVideoURL = nil
+    previewMotionInfo = nil
     visibleImages.removeAll()
     images.removeAllObjects()
     // The caller has already shut down the helper. Only our private directories
@@ -283,6 +292,9 @@ final class MediaController: ObservableObject {
     discardTemporaryFiles(after: previous)
     previewEntry = entry
     previewURL = nil
+    previewCompanionURL = nil
+    previewMotionVideoURL = nil
+    previewMotionInfo = nil
     previewError = entry.isPreviewable ? nil : L10n.text("此格式暂不支持预览，可下载后打开")
     previewBytes = 0
     previewTotal = entry.size
@@ -304,6 +316,7 @@ final class MediaController: ObservableObject {
           objectIDs: [entry.id], destination: created.path, showHiddenFiles: showHiddenFiles,
           usbTarget: usbTarget)
         var result: URL?
+        var companionResult: URL?
         var failure: String?
         reading = true
         defer { reading = false }
@@ -319,6 +332,9 @@ final class MediaController: ObservableObject {
                 failure = error.localizedDescription
               }
             }
+            if let companionPath = event.companionOutput {
+              companionResult = try? validatedOutput(companionPath, inside: created)
+            }
           case "error": failure = event.message ?? L10n.text("预览读取失败")
           default: break
           }
@@ -326,7 +342,39 @@ final class MediaController: ObservableObject {
         if token == generation, !Task.isCancelled {
           if let failure { throw EngineFailure(failure) }
           guard let result else { throw EngineFailure(L10n.text("预览文件未完整读取，请重试")) }
+
+          // If this is a single-file Android Motion Photo (.jpg + embedded MP4),
+          // extract its video slice into the same isolated preview temp folder.
+          var motionVideo: URL?
+          var motionInfo: MotionPhotoInfo?
+          if companionResult == nil && entry.isImage
+            && MotionPhotoDetector.isCandidateJPEGFilename(entry.name)
+          {
+            let extracted = await Task.detached(priority: .userInitiated) {
+              () -> (URL, MotionPhotoInfo)? in
+              guard let info = MotionPhotoDetector.inspect(url: result) else { return nil }
+              let clipURL = created.appendingPathComponent("motion-\(entry.id).mp4")
+              do {
+                try MotionPhotoConverter.extractVideo(from: result, info: info, to: clipURL)
+                return (clipURL, info)
+              } catch {
+                return nil
+              }
+            }.value
+            if let extracted {
+              motionVideo = extracted.0
+              motionInfo = extracted.1
+            }
+          }
+
+          guard token == generation, !Task.isCancelled else {
+            remove(created)
+            return
+          }
           previewURL = result
+          previewCompanionURL = companionResult
+          previewMotionVideoURL = motionVideo
+          previewMotionInfo = motionInfo
           previewBytes = entry.size
         } else {
           remove(created)
@@ -344,6 +392,9 @@ final class MediaController: ObservableObject {
     let previous = worker
     previewEntry = nil
     previewURL = nil
+    previewCompanionURL = nil
+    previewMotionVideoURL = nil
+    previewMotionInfo = nil
     discardTemporaryFiles(after: previous)
     // Preserve the chain until the cancelled helper exits before resuming cells.
     let token = generation

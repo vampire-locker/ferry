@@ -2,11 +2,13 @@
 
 ## 连接行为
 
-“设置 → USB 连接”允许用户开启临时接管。普通连接不接管系统服务；若接口被其他进程独占，可能返回 `LIBUSB_ERROR_ACCESS`，不能据此断定手机未解锁或未选择文件传输。界面进程不加载 USB/MTP 原生库。
+连接 Android 手机时，`EngineRunner` 始终优先尝试普通非提权连接（`ferry-engine --serve`，无需输入密码，不触碰系统服务）。若接口已被其他进程独占，`ferry-engine` 对 `LIBUSB_ERROR_ACCESS` / `LIBUSB_ERROR_BUSY` 返回 `state=usb_busy` 错误，不能据此断定手机未解锁或未选择文件传输。界面进程不加载 USB/MTP 原生库。
 
-本地 ad-hoc 签名包不携带受限制的 `com.apple.vm.device-access` entitlement。该权限即使通过静态 codesign 校验，也可能在 main 执行前被 AMFI 拒绝。默认构建通过一次性的 macOS 管理员认证启动 USB helper，不安装 launchd 服务、不保存密码、不终止 `ptpcamerad`，也不更改系统保护。系统认证由用户完成。普通浏览和下载不需要在终端执行 sudo。
+“设置 → USB 连接”提供两级 Android USB 占用恢复选项（均不影响通过原生 `ImageCaptureCore` 直连的 iPhone / iPad）：
+1. **优先免密释放系统相机占用（默认开启）**：仅当普通连接返回 `usb_busy` 且当前没有活动中的 iPhone / iPad `ImageCaptureCore` 会话时，通过 Darwin `libproc` 仅向当前登录用户（`getuid()`）的 `ptpcamerad` 发送信号（先 `SIGTERM`，短暂等待后必要时 `SIGKILL`），随后立即重试最多 3 次普通非提权连接。若本机未运行当前用户的 `ptpcamerad`（例如被 OpenMTP 等其他应用占用），则不误报相机占用、直接进入兜底或返回明确错误。整个过程无需管理员密码、不使用 `sudo`、不安装常驻服务。
+2. **允许系统授权临时接管 USB（兜底方案，默认开启）**：本地 ad-hoc 签名包不携带受限制的 `com.apple.vm.device-access` entitlement（该权限即使通过静态 codesign 校验，也可能在 main 执行前被 AMFI 拒绝）。仅当普通连接与免密释放均仍返回 `usb_busy` 时，才退回一次性的 macOS 管理员认证启动 USB helper（`--authorize`），不安装 launchd 服务、不保存密码，也不更改系统保护。系统认证由用户完成；普通浏览和下载不需要在终端执行 sudo。
 
-`EngineRunner` 只检查签名元数据。具有系统认可的非 ad-hoc 签名和设备访问 entitlement 的构建使用 `--usb-capture`，实际授权由 macOS 决定；有效签名但不含该 entitlement 的本地包使用 `--authorize`。携带受限制 entitlement 的 ad-hoc helper 不可用于授权连接。`Resources/ferry-engine.entitlements` 是后续签名流程的权限模板，默认构建不使用。
+`EngineRunner` 只检查签名元数据。具有系统认可的非 ad-hoc 签名和设备访问 entitlement 的构建在兜底时使用 `--usb-capture`，实际授权由 macOS 决定；有效签名但不含该 entitlement 的本地包在兜底时使用 `--authorize`。携带受限制 entitlement 的 ad-hoc helper 不可用于授权连接。`Resources/ferry-engine.entitlements` 是后续签名流程的权限模板，默认构建不使用。健康会话建立后在 `list`、`sizes`、`thumbnails`、`preview` 与 `download` 间持续复用，不重复申请权限。
 
 ## 一次性管理员连接
 
@@ -20,7 +22,7 @@
 
 仅从当前活动配置选择端点，核对配置并检查 claim 结果；claim 失败不进入 OpenSession，不在 claim 后重新设置配置。GET_INTERFACE 必须返回完整的 1 字节实际设置，仅在与目标 alternate setting 不同时调用 SET_INTERFACE。重复设置已生效的默认 0 可能重置端点状态，导致 OpenSession OUT 发送超时。
 
-仅实际成功接管后、收到完整 `SessionAlreadyOpened` 响应时，关闭已有 MTP 会话并尝试重新打开一次。关闭失败、USB 超时、断开或协议同步错误均直接停止，不继续恢复。不使用会自动 Reset 的 `Configure`。
+在独占申请 USB 接口（`ClaimInterface`）成功后，若收到完整的 `SessionAlreadyOpened` 响应（例如 `ptpcamerad` 在免密释放或临时接管退出前已在手机侧开启 MTP 会话），关闭已有 MTP 会话并尝试重新打开一次。未取得独占接口、关闭失败、USB 超时、断开或协议同步错误均直接停止，不继续恢复。不使用会自动 Reset 的 `Configure`。
 
 ## 串行会话与释放
 

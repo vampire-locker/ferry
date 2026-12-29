@@ -37,6 +37,9 @@ final class LocalMediaArchiveController: ObservableObject {
   @Published private(set) var recursive = true
   @Published private(set) var images = true
   @Published private(set) var videos = true
+  @Published private(set) var allowUnixTimestamp = true
+  @Published private(set) var protectLivePhotos = true
+  var onSelectFolder: ((URL) -> Void)?
   @Published private(set) var plan: MediaArchivePlan?
   @Published private(set) var choices: [String: String] = [:]
   @Published private(set) var progress = MediaArchiveProgress()
@@ -127,13 +130,19 @@ final class LocalMediaArchiveController: ObservableObject {
   func selectFolder(_ url: URL) {
     guard !isBusy, url.isFileURL else { return }
     folder = url
+    onSelectFolder?(url)
     scan()
   }
-  func setOptions(recursive: Bool? = nil, images: Bool? = nil, videos: Bool? = nil) {
+  func setOptions(
+    recursive: Bool? = nil, images: Bool? = nil, videos: Bool? = nil,
+    allowUnixTimestamp: Bool? = nil, protectLivePhotos: Bool? = nil
+  ) {
     guard !isBusy else { return }
     if let recursive { self.recursive = recursive }
     if let images { self.images = images }
     if let videos { self.videos = videos }
+    if let allowUnixTimestamp { self.allowUnixTimestamp = allowUnixTimestamp }
+    if let protectLivePhotos { self.protectLivePhotos = protectLivePhotos }
     reset()
     phase = .idle
   }
@@ -196,6 +205,8 @@ final class LocalMediaArchiveController: ObservableObject {
     let recursive = recursive
     let images = images
     let videos = videos
+    let allowUnixTimestamp = allowUnixTimestamp
+    let protectLivePhotos = protectLivePhotos
     let operation = operation
     scanningOperation = true
     let delivery = ArchiveProgressDelivery(self, revision: revision)
@@ -205,7 +216,8 @@ final class LocalMediaArchiveController: ObservableObject {
     let work = Task.detached(priority: .utility) {
       try await LocalMediaArchive.scan(
         folder: folder, recursive: recursive, images: images, videos: videos,
-        operation: operation, cancellation: token
+        operation: operation, allowUnixTimestamp: allowUnixTimestamp,
+        protectLivePhotos: protectLivePhotos, cancellation: token
       ) { delivery.send($0) }
     }
     worker = Task { [weak self] in

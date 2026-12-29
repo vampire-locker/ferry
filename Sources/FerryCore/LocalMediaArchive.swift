@@ -1,3 +1,4 @@
+import AVFoundation
 import Darwin
 import Foundation
 
@@ -10,13 +11,14 @@ public struct MediaArchiveMonth: Hashable, Sendable {
 }
 
 public enum MediaArchiveDateSource: Sendable {
-  case exif, videoMetadata, embeddedCreation, filename, creation, unknown
+  case exif, videoMetadata, embeddedCreation, filename, filenameTimestamp, creation, unknown
   public var title: String {
     switch self {
     case .exif: return L10n.text("EXIF 拍摄时间")
     case .videoMetadata: return L10n.text("视频拍摄元数据")
     case .embeddedCreation: return L10n.text("内嵌创建时间")
     case .filename: return L10n.text("文件名日期")
+    case .filenameTimestamp: return L10n.text("文件名时间戳")
     case .creation: return L10n.text("文件创建日期")
     case .unknown: return L10n.text("日期未知")
     }
@@ -55,6 +57,20 @@ private struct ArchiveStamp: Equatable, Sendable {
   }
 }
 
+public struct MediaArchiveCompanion: Sendable {
+  public let relativePath: String
+  public let targetName: String?
+  public let needsDateRepair: Bool
+  public var creationDate: Date {
+    Date(timeIntervalSince1970: Double(stamp.createdSeconds) + Double(stamp.createdNanos) / 1e9)
+  }
+  public var modificationDate: Date {
+    Date(timeIntervalSince1970: Double(stamp.modifiedSeconds) + Double(stamp.modifiedNanos) / 1e9)
+  }
+  fileprivate let parts: [String]
+  fileprivate let stamp: ArchiveStamp
+}
+
 public struct MediaArchiveItem: Identifiable, Sendable {
   public let relativePath: String
   public let month: MediaArchiveMonth
@@ -63,6 +79,8 @@ public struct MediaArchiveItem: Identifiable, Sendable {
   public let targetName: String?
   public let captureDate: Date?
   public let needsDateRepair: Bool
+  public let companion: MediaArchiveCompanion?
+  public var isLivePhotoPair: Bool { companion != nil }
   public var creationDate: Date {
     Date(timeIntervalSince1970: Double(stamp.createdSeconds) + Double(stamp.createdNanos) / 1e9)
   }
@@ -85,6 +103,7 @@ public struct MediaArchiveDirectory: Identifiable, Sendable {
 public struct MediaArchiveSummary: Sendable {
   public var images = 0
   public var videos = 0
+  public var livePhotoPairs = 0
   public var skipped = 0
   public var otherYears = 0
   public var noDate = 0
@@ -113,9 +132,27 @@ public struct MediaArchivePlan: Sendable {
     let name = item.parts.last!
     return path.isEmpty ? name : path + "/" + name
   }
+  public func companionDestination(_ item: MediaArchiveItem, choices: [String: String]) -> String? {
+    guard let companion = item.companion else { return nil }
+    if operation == .renameMedia, let name = companion.targetName {
+      return (Array(companion.parts.dropLast()) + [name]).joined(separator: "/")
+    }
+    let directory = byMonth[item.month.id]
+    guard let path = choices[item.month.id] ?? directory?.defaultPath else { return nil }
+    let name = companion.parts.last!
+    return path.isEmpty ? name : path + "/" + name
+  }
   public func needsProcessing(_ item: MediaArchiveItem, choices: [String: String]) -> Bool {
-    destination(item, choices: choices) != item.relativePath
+    if destination(item, choices: choices) != item.relativePath
       || (operation == .renameMedia && item.needsDateRepair)
+    {
+      return true
+    }
+    if let companion = item.companion {
+      return companionDestination(item, choices: choices) != companion.relativePath
+        || (operation == .renameMedia && companion.needsDateRepair)
+    }
+    return false
   }
 }
 
@@ -186,9 +223,91 @@ public enum LocalMediaArchive {
     return (year, month)
   }
 
+  private struct ScannedEntry {
+    let url: URL
+    let relativePath: String
+    let parts: [String]
+    let parentKey: String
+    let stemLower: String
+    let extLower: String
+    let isVideo: Bool
+    let stamp: ArchiveStamp
+  }
+
+  private struct DirStemKey: Hashable {
+    let parentKey: String
+    let stemLower: String
+  }
+
+  private static let livePhotoStillExtensions: Set<String> = ["heic", "heif", "jpg", "jpeg"]
+
+  private static func readVideoLivePhotoInfo(_ url: URL, cancellation: PhotoRepairCancellation)
+    async -> (contentID: String?, durationSeconds: Double?)
+  {
+    guard !cancellation.isCancelled else { return (nil, nil) }
+    let asset = AVURLAsset(url: url)
+    var contentID: String?
+    if let metadata = try? await asset.load(.metadata) {
+      for item in metadata {
+        if cancellation.isCancelled {
+          asset.cancelLoading()
+          return (nil, nil)
+        }
+        let rawID = item.identifier?.rawValue.lowercased() ?? ""
+        if item.identifier == .quickTimeMetadataContentIdentifier
+          || rawID.contains("content.identifier")
+        {
+          if let value = try? await item.load(.stringValue) {
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+              contentID = trimmed
+              break
+            }
+          }
+        }
+      }
+    }
+    var durationSeconds: Double?
+    if let duration = try? await asset.load(.duration) {
+      let seconds = CMTimeGetSeconds(duration)
+      if seconds.isFinite && seconds > 0 {
+        durationSeconds = seconds
+      }
+    }
+    return (contentID, durationSeconds)
+  }
+
+  private static func isLivePhotoCompanion(
+    still: ScannedEntry, mov: ScannedEntry, root: Int32, cancellation: PhotoRepairCancellation
+  ) async -> Bool {
+    guard livePhotoStillExtensions.contains(still.extLower), mov.extLower == "mov" else {
+      return false
+    }
+    guard let stillFD = try? LocalImageFiles.openItem(root, still.parts) else { return false }
+    defer { close(stillFD) }
+    let stillAssetID = PhotoDateRepair.readAssetIdentifier(stillFD, cancellation: cancellation)
+    let movInfo = await readVideoLivePhotoInfo(mov.url, cancellation: cancellation)
+    if let stillID = stillAssetID, let movID = movInfo.contentID {
+      return stillID == movID
+    }
+    if movInfo.contentID != nil {
+      return true
+    }
+    if let duration = movInfo.durationSeconds {
+      return duration <= 6.0
+    }
+    if stillAssetID != nil {
+      return mov.stamp.size <= 15 * 1024 * 1024
+    }
+    return (still.extLower == "heic" || still.extLower == "heif")
+      && mov.stamp.size <= 15 * 1024 * 1024
+  }
+
   public static func scan(
     folder: URL, recursive: Bool, images: Bool, videos: Bool,
     operation: LocalMediaOperation = .archive,
+    allowUnixTimestamp: Bool = true,
+    protectLivePhotos: Bool = true,
     cancellation: PhotoRepairCancellation,
     progress: @Sendable (MediaArchiveProgress) -> Void = { _ in }
   ) async throws -> MediaArchivePlan {
@@ -223,22 +342,16 @@ public enum LocalMediaArchive {
           return true
         })
     else { throw EngineFailure(L10n.text("无法读取所选文件夹。")) }
+
+    // Stage A: Enumerate eligible regular media files (and potential .mov Live Photo companions).
+    var candidates: [ScannedEntry] = []
+    var movByDirStem: [DirStemKey: [ScannedEntry]] = [:]
     var lastPublish = -Double.infinity
     while let url = enumerator.nextObject() as? URL {
       if cancellation.isCancelled { throw CancellationError() }
       let path = url.standardizedFileURL.pathComponents
       guard path.starts(with: rootParts) else { continue }
       let parts = Array(path.dropFirst(rootParts.count))
-      defer {
-        let now = ProcessInfo.processInfo.systemUptime
-        if now - lastPublish >= 0.1 {
-          var value = MediaArchiveProgress()
-          value.processed = summary.images + summary.videos
-          value.currentPath = parts.joined(separator: "/")
-          progress(value)
-          lastPublish = now
-        }
-      }
       do {
         let values = try url.resourceValues(forKeys: [
           .isDirectoryKey, .isPackageKey, .isSymbolicLinkKey, .isAliasFileKey,
@@ -267,23 +380,102 @@ public enum LocalMediaArchive {
           }
           continue
         }
-        let video = RemoteEntry.isVideoFilename(url.lastPathComponent)
-        guard video ? videos : images && RemoteEntry.isImageFilename(url.lastPathComponent) else {
-          continue
-        }
-        if video { summary.videos += 1 } else { summary.images += 1 }
-        if summary.images + summary.videos > 1_000_000 {
-          throw EngineFailure(L10n.text("媒体数量超过安全限制，请分批选择文件夹。"))
+        let filename = url.lastPathComponent
+        let extLower = (filename as NSString).pathExtension.lowercased()
+        let video = RemoteEntry.isVideoFilename(filename)
+        let image = !video && RemoteEntry.isImageFilename(filename)
+        let isCompanionOnlyMov = !videos && images && protectLivePhotos && extLower == "mov"
+        let includeInCandidates = (video && videos) || (image && images)
+        guard includeInCandidates || isCompanionOnlyMov else { continue }
+        if includeInCandidates {
+          if video { summary.videos += 1 } else { summary.images += 1 }
+          if summary.images + summary.videos > 1_000_000 {
+            throw EngineFailure(L10n.text("媒体数量超过安全限制，请分批选择文件夹。"))
+          }
         }
         let fd = try LocalImageFiles.openItem(root, parts)
         defer { close(fd) }
         let info = try LocalImageFiles.checkedStat(fd)
         guard info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1, info.st_dev == rootInfo.st_dev
         else {
-          summary.skipped += 1
+          if includeInCandidates { summary.skipped += 1 }
           continue
         }
-        let stamp = ArchiveStamp(info)
+        let entry = ScannedEntry(
+          url: url,
+          relativePath: parts.joined(separator: "/"),
+          parts: parts,
+          parentKey: parts.dropLast().joined(separator: "/"),
+          stemLower: (filename as NSString).deletingPathExtension.lowercased(),
+          extLower: extLower,
+          isVideo: video,
+          stamp: ArchiveStamp(info))
+        if includeInCandidates {
+          candidates.append(entry)
+        }
+        if protectLivePhotos && images && extLower == "mov" {
+          movByDirStem[DirStemKey(parentKey: entry.parentKey, stemLower: entry.stemLower), default: []]
+            .append(entry)
+        }
+      } catch {
+        summary.failed += 1
+        if parts.count > 128 { enumerator.skipDescendants() }
+      }
+      let now = ProcessInfo.processInfo.systemUptime
+      if now - lastPublish >= 0.1 {
+        var value = MediaArchiveProgress()
+        value.processed = summary.images + summary.videos
+        value.currentPath = parts.joined(separator: "/")
+        progress(value)
+        lastPublish = now
+      }
+    }
+    if cancellation.isCancelled { throw CancellationError() }
+
+    // Stage B: Pair Live Photo still images with their same-folder companion .MOV so they
+    // are never split or misnamed as standalone VID_ videos.
+    var pairedMovByStillPath: [String: ScannedEntry] = [:]
+    var claimedMovPaths = Set<String>()
+    if protectLivePhotos && images && !movByDirStem.isEmpty {
+      for entry in candidates where !entry.isVideo && livePhotoStillExtensions.contains(entry.extLower) {
+        if cancellation.isCancelled { throw CancellationError() }
+        let key = DirStemKey(parentKey: entry.parentKey, stemLower: entry.stemLower)
+        guard let movCandidates = movByDirStem[key], movCandidates.count == 1 else { continue }
+        let mov = movCandidates[0]
+        guard !claimedMovPaths.contains(mov.relativePath) else { continue }
+        if await isLivePhotoCompanion(still: entry, mov: mov, root: root, cancellation: cancellation) {
+          pairedMovByStillPath[entry.relativePath] = mov
+          claimedMovPaths.insert(mov.relativePath)
+        }
+      }
+    }
+
+    // Stage C: Parse capture metadata and build archive/rename plan items.
+    for (index, entry) in candidates.enumerated() {
+      if cancellation.isCancelled { throw CancellationError() }
+      if entry.isVideo && claimedMovPaths.contains(entry.relativePath) {
+        continue
+      }
+      defer {
+        let now = ProcessInfo.processInfo.systemUptime
+        if now - lastPublish >= 0.1 {
+          var value = MediaArchiveProgress()
+          value.processed = index + 1
+          value.total = candidates.count
+          value.currentPath = entry.relativePath
+          progress(value)
+          lastPublish = now
+        }
+      }
+      do {
+        let fd = try LocalImageFiles.openItem(root, entry.parts)
+        defer { close(fd) }
+        let info = try LocalImageFiles.checkedStat(fd)
+        guard ArchiveStamp(info) == entry.stamp else {
+          summary.failed += 1
+          continue
+        }
+        let video = entry.isVideo
         var month: MediaArchiveMonth?
         var source: MediaArchiveDateSource = .unknown
         var capture: MediaCaptureTimestamp?
@@ -291,7 +483,7 @@ public enum LocalMediaArchive {
         var needsDateRepair = false
         if video {
           capture = await MediaCaptureTimestamp.video(
-            url, timeZone: zone, cancellation: cancellation)
+            entry.url, timeZone: zone, cancellation: cancellation)
           if let capture {
             month = .init(year: capture.year, month: capture.month)
             source = .videoMetadata
@@ -313,11 +505,12 @@ public enum LocalMediaArchive {
         if operation == .renameMedia {
           if capture == nil,
             let filename = PhotoDateRepair.dateFromFilename(
-              url.lastPathComponent, allowDateOnly: false, timeZone: zone),
+              entry.url.lastPathComponent, allowDateOnly: false,
+              allowUnixTimestamp: allowUnixTimestamp, timeZone: zone),
             let time = MediaCaptureTimestamp.from(filename.date, timeZone: zone)
           {
             capture = time
-            source = .filename
+            source = filename.source == .filenameTimestamp ? .filenameTimestamp : .filename
             month = .init(year: time.year, month: time.month)
           }
           guard let capture else {
@@ -325,7 +518,7 @@ public enum LocalMediaArchive {
             summary.skipped += 1
             continue
           }
-          targetName = capture.filename(original: url.lastPathComponent, video: video)
+          targetName = capture.filename(original: entry.url.lastPathComponent, video: video)
           let created =
             Double(info.st_birthtimespec.tv_sec) + Double(info.st_birthtimespec.tv_nsec) / 1e9
           let modified = Double(info.st_mtimespec.tv_sec) + Double(info.st_mtimespec.tv_nsec) / 1e9
@@ -335,12 +528,13 @@ public enum LocalMediaArchive {
         }
         if operation == .archive, month == nil,
           let filename = PhotoDateRepair.dateFromFilename(
-            url.lastPathComponent, allowDateOnly: true, timeZone: zone)
+            entry.url.lastPathComponent, allowDateOnly: true,
+            allowUnixTimestamp: allowUnixTimestamp, timeZone: zone)
         {
           month = .init(
             year: calendar.component(.year, from: filename.date),
             month: calendar.component(.month, from: filename.date))
-          source = .filename
+          source = filename.source == .filenameTimestamp ? .filenameTimestamp : .filename
         }
         if operation == .archive, month == nil,
           info.st_birthtimespec.tv_sec != 0 || info.st_birthtimespec.tv_nsec != 0
@@ -353,7 +547,7 @@ public enum LocalMediaArchive {
             source = .creation
           }
         }
-        guard stamp == ArchiveStamp(try LocalImageFiles.checkedStat(fd)) else {
+        guard entry.stamp == ArchiveStamp(try LocalImageFiles.checkedStat(fd)) else {
           summary.failed += 1
           continue
         }
@@ -369,7 +563,7 @@ public enum LocalMediaArchive {
                 folderMonth.map { String(format: "%04d/%02d月", folderYear, $0) } ?? "\(folderYear)"
               skippedYearItems.append(
                 .init(
-                  path: parts.joined(separator: "/"),
+                  path: entry.relativePath,
                   message: folderMonth == nil
                     ? L10n.text("识别年月为 \(identified)，与目录年份 \(expected) 不符，保留原位。")
                     : L10n.text("识别年月为 \(identified)，与目录 \(expected) 不符，保留原位。")))
@@ -377,18 +571,49 @@ public enum LocalMediaArchive {
             continue
           }
         }
+
+        var companionItem: MediaArchiveCompanion?
+        if let pairedMov = pairedMovByStillPath[entry.relativePath] {
+          let compFD = try LocalImageFiles.openItem(root, pairedMov.parts)
+          defer { close(compFD) }
+          let compInfo = try LocalImageFiles.checkedStat(compFD)
+          guard ArchiveStamp(compInfo) == pairedMov.stamp else {
+            summary.failed += 1
+            continue
+          }
+          var compTargetName: String?
+          var compNeedsDateRepair = false
+          if operation == .renameMedia, let stillTarget = targetName, let capture {
+            let stillStem = (stillTarget as NSString).deletingPathExtension
+            let compExt = (pairedMov.parts.last! as NSString).pathExtension
+            compTargetName = stillStem + "." + compExt
+            let compCreated =
+              Double(compInfo.st_birthtimespec.tv_sec)
+              + Double(compInfo.st_birthtimespec.tv_nsec) / 1e9
+            let compModified =
+              Double(compInfo.st_mtimespec.tv_sec) + Double(compInfo.st_mtimespec.tv_nsec) / 1e9
+            compNeedsDateRepair =
+              abs(compCreated - capture.date.timeIntervalSince1970) > dateTolerance
+              || abs(compModified - capture.date.timeIntervalSince1970) > dateTolerance
+          }
+          companionItem = MediaArchiveCompanion(
+            relativePath: pairedMov.relativePath,
+            targetName: compTargetName,
+            needsDateRepair: compNeedsDateRepair,
+            parts: pairedMov.parts,
+            stamp: pairedMov.stamp)
+          summary.livePhotoPairs += 1
+        }
+
         items.append(
           .init(
-            relativePath: parts.joined(separator: "/"), month: month ?? .init(year: 0, month: 0),
+            relativePath: entry.relativePath, month: month ?? .init(year: 0, month: 0),
             source: source, isVideo: video, targetName: targetName,
             captureDate: operation == .renameMedia ? capture?.date : nil,
-            needsDateRepair: needsDateRepair, parts: parts, stamp: stamp))
+            needsDateRepair: needsDateRepair, companion: companionItem,
+            parts: entry.parts, stamp: entry.stamp))
       } catch {
         summary.failed += 1
-        if parts.count > 128 { enumerator.skipDescendants() }
-      }
-      if summary.images + summary.videos > 1_000_000 {
-        throw EngineFailure(L10n.text("媒体数量超过安全限制，请分批选择文件夹。"))
       }
     }
     if cancellation.isCancelled { throw CancellationError() }
@@ -456,12 +681,21 @@ public enum LocalMediaArchive {
     defer { close(root) }
     let dateTolerance = try ArchiveFileMove.dateTolerance(root)
     var result = MediaArchiveResult()
-    let protectedSources: Set<UInt64> =
-      plan.operation == .renameMedia
-      ? Set(
-        items.filter { plan.destination($0, choices: choices) != $0.relativePath }.map {
-          $0.stamp.inode
-        }) : []
+    let protectedSources: Set<UInt64> = {
+      guard plan.operation == .renameMedia else { return [] }
+      var inodes = Set<UInt64>()
+      for item in items {
+        if plan.destination(item, choices: choices) != item.relativePath {
+          inodes.insert(item.stamp.inode)
+        }
+        if let companion = item.companion,
+          plan.companionDestination(item, choices: choices) != companion.relativePath
+        {
+          inodes.insert(companion.stamp.inode)
+        }
+      }
+      return inodes
+    }()
     var supersededSources: Set<UInt64> = []
     var allConflicts: String?
     var lastPublish = -Double.infinity
@@ -483,6 +717,31 @@ public enum LocalMediaArchive {
       }
       if supersededSources.contains(item.stamp.inode) {
         result.skipped += 1
+        continue
+      }
+      if let companion = item.companion {
+        if supersededSources.contains(companion.stamp.inode) {
+          result.skipped += 1
+          continue
+        }
+        do {
+          try applyLivePhotoPair(
+            plan, item: item, companion: companion, choices: choices, root: root,
+            dateTolerance: dateTolerance, protectedSources: protectedSources,
+            supersededSources: &supersededSources, allConflicts: &allConflicts,
+            result: &result, index: index, total: items.count, lastPublish: &lastPublish,
+            cancellation: cancellation, resolveConflict: resolveConflict, progress: progress)
+        } catch is CancellationError {
+          result.cancelled = true
+          break
+        } catch {
+          result.cancelled = result.cancelled || cancellation.isCancelled
+          result.failed += 1
+          if result.issues.count < 50 {
+            result.issues.append(.init(path: item.relativePath, message: error.localizedDescription))
+          }
+        }
+        if result.cancelled { break }
         continue
       }
       do {
@@ -674,6 +933,376 @@ public enum LocalMediaArchive {
     return result
   }
 
+  private static func applyLivePhotoPair(
+    _ plan: MediaArchivePlan,
+    item: MediaArchiveItem,
+    companion: MediaArchiveCompanion,
+    choices: [String: String],
+    root: Int32,
+    dateTolerance: Double,
+    protectedSources: Set<UInt64>,
+    supersededSources: inout Set<UInt64>,
+    allConflicts: inout String?,
+    result: inout MediaArchiveResult,
+    index: Int,
+    total: Int,
+    lastPublish: inout TimeInterval,
+    cancellation: PhotoRepairCancellation,
+    resolveConflict: @Sendable (MediaArchiveConflict) throws -> DownloadConflictDecision,
+    progress: @Sendable (MediaArchiveProgress) -> Void
+  ) throws {
+    let stillBase = plan.destination(item, choices: choices)!
+    let compBase = plan.companionDestination(item, choices: choices)!
+    if !plan.needsProcessing(item, choices: choices) {
+      result.already += 1
+      return
+    }
+
+    let stillFD = try LocalImageFiles.openItem(root, item.parts)
+    defer { close(stillFD) }
+    try validate(stillFD, item)
+
+    let compFD = try LocalImageFiles.openItem(root, companion.parts)
+    defer { close(compFD) }
+    try validateStamp(compFD, companion.stamp)
+
+    if stillBase == item.relativePath && compBase == companion.relativePath {
+      if let date = item.captureDate {
+        if item.needsDateRepair {
+          try PhotoDateRepair.synchronizeDates(stillFD, date: date, tolerance: dateTolerance)
+          result.datesUpdated += 1
+          if result.moves.count < 100 {
+            result.moves.append(
+              .init(original: item.relativePath, destination: stillBase, replaced: false))
+          }
+        }
+        if companion.needsDateRepair {
+          try PhotoDateRepair.synchronizeDates(compFD, date: date, tolerance: dateTolerance)
+          result.datesUpdated += 1
+          if result.moves.count < 100 {
+            result.moves.append(
+              .init(original: companion.relativePath, destination: compBase, replaced: false))
+          }
+        }
+      }
+      return
+    }
+
+    let parent = Array(stillBase.split(separator: "/").dropLast()).map(String.init)
+    let destinationRoot =
+      plan.operation == .renameMedia
+      ? (parent.isEmpty
+        ? dup(root) : try LocalImageFiles.openItem(root, parent, directory: true))
+      : try ensureDirectory(root, parts: parent, device: plan.device)
+    guard destinationRoot >= 0 else { throw LocalImageFiles.systemError() }
+    defer { close(destinationRoot) }
+
+    let stillName = (stillBase as NSString).lastPathComponent
+    let compName = (compBase as NSString).lastPathComponent
+
+    var actualStill: String?
+    var actualComp: String?
+    var committedStill: ArchiveStamp?
+    var committedComp: ArchiveStamp?
+    var stillMoved = false
+    var compMoved = false
+    var stillDidReplace = false
+    var compDidReplace = false
+    var numberedNames = false
+    var number = 0
+    var didSkip = false
+    var targetChanged = false
+
+    attempts: for _ in 0..<1_000_000 {
+      if cancellation.isCancelled {
+        result.cancelled = true
+        break
+      }
+      let stillFilename = numbered(stillName, number)
+      let compFilename = numbered(compName, number)
+      let stillTarget = (parent + [stillFilename]).joined(separator: "/")
+      let compTarget = (parent + [compFilename]).joined(separator: "/")
+
+      var stillExisting = stat()
+      let stillOccupied =
+        fstatat(destinationRoot, stillFilename, &stillExisting, AT_SYMLINK_NOFOLLOW) == 0
+      guard stillOccupied || errno == ENOENT else { throw LocalImageFiles.systemError() }
+      var compExisting = stat()
+      let compOccupied =
+        fstatat(destinationRoot, compFilename, &compExisting, AT_SYMLINK_NOFOLLOW) == 0
+      guard compOccupied || errno == ENOENT else { throw LocalImageFiles.systemError() }
+
+      let stillSameSource =
+        stillOccupied && plan.operation == .renameMedia
+        && stillExisting.st_dev == item.stamp.device && stillExisting.st_ino == item.stamp.inode
+        && stillExisting.st_nlink == 1
+      let compSameSource =
+        compOccupied && plan.operation == .renameMedia
+        && compExisting.st_dev == companion.stamp.device
+        && compExisting.st_ino == companion.stamp.inode && compExisting.st_nlink == 1
+
+      let stillConflict = stillOccupied && !stillSameSource
+      let compConflict = compOccupied && !compSameSource
+
+      var stillReplacement: ArchiveStamp? = stillSameSource ? ArchiveStamp(stillExisting) : nil
+      var compReplacement: ArchiveStamp? = compSameSource ? ArchiveStamp(compExisting) : nil
+
+      if stillConflict || compConflict {
+        if numberedNames {
+          number += 1
+          continue
+        }
+        let stillBlocked = stillConflict && protectedSources.contains(stillExisting.st_ino)
+        let compBlocked = compConflict && protectedSources.contains(compExisting.st_ino)
+        let canReplaceStill =
+          !stillConflict
+          || (stillExisting.st_mode & S_IFMT == S_IFREG && stillExisting.st_nlink == 1
+            && stillExisting.st_dev == plan.device && stillExisting.st_ino != item.stamp.inode
+            && stillExisting.st_ino != companion.stamp.inode && !stillBlocked)
+        let canReplaceComp =
+          !compConflict
+          || (compExisting.st_mode & S_IFMT == S_IFREG && compExisting.st_nlink == 1
+            && compExisting.st_dev == plan.device && compExisting.st_ino != item.stamp.inode
+            && compExisting.st_ino != companion.stamp.inode && !compBlocked)
+        let canReplace = canReplaceStill && canReplaceComp
+        let promptTarget = stillConflict ? stillTarget : compTarget
+        let promptName = stillConflict ? stillName : compName
+        let promptExisting = stillConflict ? stillExisting : compExisting
+        let promptStamp = stillConflict ? item.stamp : companion.stamp
+        let promptSource = stillConflict ? item.relativePath : companion.relativePath
+
+        let prompt = MediaArchiveConflict(
+          file: .init(
+            id: UUID().uuidString, kind: "file",
+            targetPath: plan.folder.appendingPathComponent(promptTarget).path, name: promptName,
+            existingSize: promptExisting.st_size,
+            existingModified: Int64(promptExisting.st_mtimespec.tv_sec),
+            incomingSize: promptStamp.size,
+            incomingModified: Int64(promptStamp.modifiedSeconds),
+            canReplace: canReplace, candidates: nil),
+          sourcePath: plan.folder.appendingPathComponent(promptSource).path,
+          targetChanged: targetChanged,
+          replacementBlockedReason: (stillBlocked || compBlocked)
+            ? L10n.text("目标也是本次待重命名文件，请选择保留两者或跳过。") : nil)
+        let decision: DownloadConflictDecision
+        if !targetChanged, let policy = allConflicts, policy != "replace" || canReplace {
+          decision = .init(id: prompt.id, choice: policy)
+        } else {
+          decision = try resolveConflict(prompt)
+        }
+        if cancellation.isCancelled {
+          result.cancelled = true
+          break
+        }
+        guard decision.id == prompt.id,
+          ["keepBoth", "skip", "replace"].contains(decision.choice)
+        else {
+          throw EngineFailure(L10n.text("同名处理选择已失效，未移动文件，请重新扫描。"))
+        }
+        if decision.applyToAll { allConflicts = decision.choice }
+        switch decision.choice {
+        case "skip":
+          result.skipped += 2
+          didSkip = true
+          break attempts
+        case "keepBoth":
+          numberedNames = true
+          number = 1
+          continue
+        default:
+          guard canReplace else {
+            throw EngineFailure(L10n.text("目标是文件夹、链接或特殊文件，不能替换。"))
+          }
+          if stillConflict { stillReplacement = ArchiveStamp(stillExisting) }
+          if compConflict { compReplacement = ArchiveStamp(compExisting) }
+        }
+      }
+
+      let needsMoveStill = stillTarget != item.relativePath
+      let needsMoveComp = compTarget != companion.relativePath
+
+      do {
+        if needsMoveStill {
+          committedStill = try coordinatedMoveEntry(
+            plan, relativePath: item.relativePath, parts: item.parts, stamp: item.stamp,
+            target: stillTarget, sourceFD: stillFD, destinationFD: destinationRoot,
+            replacement: stillReplacement, cancellation: cancellation,
+            copyProgress: { bytes, copyTotal, verifying in
+              let now = ProcessInfo.processInfo.systemUptime
+              if now - lastPublish >= 0.1 || bytes == 0 || bytes == copyTotal {
+                var value = MediaArchiveProgress()
+                value.processed = index
+                value.total = total
+                value.currentPath = item.relativePath
+                value.localCopyBytes = bytes
+                value.localCopyTotal = copyTotal
+                value.verifyingCopy = verifying
+                progress(value)
+                lastPublish = now
+              }
+            })
+          stillMoved = true
+          stillDidReplace = stillConflict && stillReplacement != nil
+          if plan.operation == .renameMedia, stillDidReplace, let stillReplacement {
+            supersededSources.insert(stillReplacement.inode)
+          }
+        }
+        actualStill = stillTarget
+      } catch MoveFailure.targetChanged {
+        targetChanged = true
+        continue
+      } catch let error as NSError
+        where error.domain == NSCocoaErrorDomain && error.code == NSFileWriteFileExistsError
+      {
+        targetChanged = true
+        if numberedNames { number += 1 }
+        continue
+      }
+
+      // Still has reached its target (or didn't need moving). Now move companion without re-moving still.
+      if needsMoveComp {
+        do {
+          committedComp = try coordinatedMoveEntry(
+            plan, relativePath: companion.relativePath, parts: companion.parts,
+            stamp: companion.stamp, target: compTarget, sourceFD: compFD,
+            destinationFD: destinationRoot, replacement: compReplacement,
+            cancellation: cancellation,
+            copyProgress: { bytes, copyTotal, verifying in
+              let now = ProcessInfo.processInfo.systemUptime
+              if now - lastPublish >= 0.1 || bytes == 0 || bytes == copyTotal {
+                var value = MediaArchiveProgress()
+                value.processed = index
+                value.total = total
+                value.currentPath = companion.relativePath
+                value.localCopyBytes = bytes
+                value.localCopyTotal = copyTotal
+                value.verifyingCopy = verifying
+                progress(value)
+                lastPublish = now
+              }
+            })
+          compMoved = true
+          compDidReplace = compConflict && compReplacement != nil
+          if plan.operation == .renameMedia, compDidReplace, let compReplacement {
+            supersededSources.insert(compReplacement.inode)
+          }
+          actualComp = compTarget
+        } catch {
+          result.failed += 1
+          if result.issues.count < 50 {
+            let reason =
+              error is MoveFailure
+              ? L10n.text("目标文件发生变化，请重新扫描。") : error.localizedDescription
+            result.issues.append(
+              .init(
+                path: companion.relativePath,
+                message: L10n.text("实况照片主图已处理，但伴生视频移动失败：\(reason)")))
+          }
+        }
+      } else {
+        actualComp = compTarget
+      }
+      break
+    }
+
+    if result.cancelled || didSkip { return }
+
+    if let actualStill {
+      if stillMoved {
+        result.moved += 1
+        if stillDidReplace { result.replaced += 1 }
+        if result.moves.count < 100 {
+          result.moves.append(
+            .init(original: item.relativePath, destination: actualStill, replaced: stillDidReplace))
+        }
+      }
+      let finalFD = try LocalImageFiles.openItem(
+        root, actualStill.split(separator: "/").map(String.init))
+      defer { close(finalFD) }
+      if stillMoved,
+        !item.stamp.matchesDatesAndSize(
+          ArchiveStamp(try LocalImageFiles.checkedStat(finalFD)), tolerance: dateTolerance)
+      {
+        if result.issues.count < 50 {
+          result.issues.append(
+            .init(path: actualStill, message: L10n.text("文件已归档，但文件系统报告的日期发生变化，请检查。")))
+        }
+      }
+      if let date = item.captureDate, stillMoved || item.needsDateRepair {
+        do {
+          let current = try LocalImageFiles.checkedStat(finalFD)
+          if stillMoved {
+            guard let committedStill, ArchiveStamp(current) == committedStill,
+              current.st_mode & S_IFMT == S_IFREG, current.st_nlink == 1
+            else {
+              throw EngineFailure(L10n.text("目标在重命名后发生变化，未同步日期，请重新扫描。"))
+            }
+          }
+          try PhotoDateRepair.synchronizeDates(finalFD, date: date, tolerance: dateTolerance)
+          result.datesUpdated += 1
+          if !stillMoved && result.moves.count < 100 {
+            result.moves.append(
+              .init(original: item.relativePath, destination: actualStill, replaced: false))
+          }
+        } catch {
+          result.failed += 1
+          if result.issues.count < 50 {
+            result.issues.append(
+              .init(path: actualStill, message: L10n.text("文件已重命名，但\(error.localizedDescription)")))
+          }
+        }
+      }
+    }
+
+    if let actualComp {
+      if compMoved {
+        result.moved += 1
+        if compDidReplace { result.replaced += 1 }
+        if result.moves.count < 100 {
+          result.moves.append(
+            .init(
+              original: companion.relativePath, destination: actualComp, replaced: compDidReplace))
+        }
+      }
+      let finalCompFD = try LocalImageFiles.openItem(
+        root, actualComp.split(separator: "/").map(String.init))
+      defer { close(finalCompFD) }
+      if compMoved,
+        !companion.stamp.matchesDatesAndSize(
+          ArchiveStamp(try LocalImageFiles.checkedStat(finalCompFD)), tolerance: dateTolerance)
+      {
+        if result.issues.count < 50 {
+          result.issues.append(
+            .init(path: actualComp, message: L10n.text("文件已归档，但文件系统报告的日期发生变化，请检查。")))
+        }
+      }
+      if let date = item.captureDate, compMoved || companion.needsDateRepair {
+        do {
+          let current = try LocalImageFiles.checkedStat(finalCompFD)
+          if compMoved {
+            guard let committedComp, ArchiveStamp(current) == committedComp,
+              current.st_mode & S_IFMT == S_IFREG, current.st_nlink == 1
+            else {
+              throw EngineFailure(L10n.text("目标在重命名后发生变化，未同步日期，请重新扫描。"))
+            }
+          }
+          try PhotoDateRepair.synchronizeDates(finalCompFD, date: date, tolerance: dateTolerance)
+          result.datesUpdated += 1
+          if !compMoved && result.moves.count < 100 {
+            result.moves.append(
+              .init(original: companion.relativePath, destination: actualComp, replaced: false))
+          }
+        } catch {
+          result.failed += 1
+          if result.issues.count < 50 {
+            result.issues.append(
+              .init(path: actualComp, message: L10n.text("文件已重命名，但\(error.localizedDescription)")))
+          }
+        }
+      }
+    }
+  }
+
   private static func checkedRoot(_ plan: MediaArchivePlan) throws -> Int32 {
     let fd = try LocalImageFiles.openRoot(plan.folder)
     do {
@@ -688,8 +1317,11 @@ public enum LocalMediaArchive {
     }
   }
   private static func validate(_ fd: Int32, _ item: MediaArchiveItem) throws {
+    try validateStamp(fd, item.stamp)
+  }
+  private static func validateStamp(_ fd: Int32, _ expected: ArchiveStamp) throws {
     let info = try LocalImageFiles.checkedStat(fd)
-    guard info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1, ArchiveStamp(info) == item.stamp
+    guard info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1, ArchiveStamp(info) == expected
     else { throw EngineFailure(L10n.text("扫描后文件已变化，已跳过。")) }
   }
   private static func ensureDirectory(_ root: Int32, parts: [String], device: Int32) throws -> Int32
@@ -729,7 +1361,19 @@ public enum LocalMediaArchive {
     destinationFD: Int32, replacement: ArchiveStamp?, cancellation: PhotoRepairCancellation,
     copyProgress: (Int64, Int64, Bool) -> Void
   ) throws -> ArchiveStamp? {
-    let source = plan.folder.appendingPathComponent(item.relativePath)
+    try coordinatedMoveEntry(
+      plan, relativePath: item.relativePath, parts: item.parts, stamp: item.stamp, target: target,
+      sourceFD: sourceFD, destinationFD: destinationFD, replacement: replacement,
+      cancellation: cancellation, copyProgress: copyProgress)
+  }
+
+  private static func coordinatedMoveEntry(
+    _ plan: MediaArchivePlan, relativePath: String, parts: [String], stamp: ArchiveStamp,
+    target: String, sourceFD: Int32,
+    destinationFD: Int32, replacement: ArchiveStamp?, cancellation: PhotoRepairCancellation,
+    copyProgress: (Int64, Int64, Bool) -> Void
+  ) throws -> ArchiveStamp? {
+    let source = plan.folder.appendingPathComponent(relativePath)
     let destination = plan.folder.appendingPathComponent(target)
     var coordinationError: NSError?
     var failure: Error?
@@ -746,10 +1390,10 @@ public enum LocalMediaArchive {
         else { throw EngineFailure(L10n.text("所选文件夹已变化，请重新扫描。")) }
         let root = try checkedRoot(plan)
         defer { close(root) }
-        let current = try LocalImageFiles.openItem(root, item.parts)
+        let current = try LocalImageFiles.openItem(root, parts)
         defer { close(current) }
-        try validate(current, item)
-        try validate(sourceFD, item)
+        try validateStamp(current, stamp)
+        try validateStamp(sourceFD, stamp)
         let targetParts = Array(target.split(separator: "/").dropLast()).map(String.init)
         let parent =
           targetParts.isEmpty
@@ -763,7 +1407,7 @@ public enum LocalMediaArchive {
         else {
           throw EngineFailure(L10n.text("归档目录已变化，请重新扫描。"))
         }
-        let sourceParts = Array(item.parts.dropLast())
+        let sourceParts = Array(parts.dropLast())
         let sourceParent =
           sourceParts.isEmpty
           ? dup(root)
@@ -772,8 +1416,8 @@ public enum LocalMediaArchive {
         guard sourceParent >= 0 else { throw LocalImageFiles.systemError() }
         defer { close(sourceParent) }
         var atPath = stat()
-        guard fstatat(sourceParent, item.parts.last!, &atPath, AT_SYMLINK_NOFOLLOW) == 0,
-          ArchiveStamp(atPath) == item.stamp,
+        guard fstatat(sourceParent, parts.last!, &atPath, AT_SYMLINK_NOFOLLOW) == 0,
+          ArchiveStamp(atPath) == stamp,
           try LocalImageFiles.checkedStat(parent).st_dev == plan.device
         else { throw EngineFailure(L10n.text("扫描后文件已变化，已跳过。")) }
         var atTarget = stat()
@@ -791,15 +1435,15 @@ public enum LocalMediaArchive {
         coordinator.item(at: first, willMoveTo: second)
         if replacement == nil {
           try ArchiveFileMove.move(
-            sourceParent: sourceParent, sourceName: item.parts.last!, sourceFD: sourceFD,
+            sourceParent: sourceParent, sourceName: parts.last!, sourceFD: sourceFD,
             destinationParent: parent, destinationName: second.lastPathComponent,
             cancellation: cancellation, allowReservedRename: true,
             validatePaths: {
               let checked = try checkedRoot(plan)
               defer { close(checked) }
-              let source = try LocalImageFiles.openItem(checked, item.parts)
+              let source = try LocalImageFiles.openItem(checked, parts)
               defer { close(source) }
-              try validate(source, item)
+              try validateStamp(source, stamp)
               let directory =
                 targetParts.isEmpty
                 ? dup(checked) : try LocalImageFiles.openItem(checked, targetParts, directory: true)
@@ -812,7 +1456,7 @@ public enum LocalMediaArchive {
             }, progress: copyProgress)
         } else {
           // Explicitly approved replacement stays an atomic same-volume rename.
-          guard renameat(sourceParent, item.parts.last!, parent, second.lastPathComponent) == 0
+          guard renameat(sourceParent, parts.last!, parent, second.lastPathComponent) == 0
           else {
             throw LocalImageFiles.systemError()
           }

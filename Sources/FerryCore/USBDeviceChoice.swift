@@ -2,6 +2,8 @@ import Foundation
 
 /// Physical USB route, independent of the address changed by macOS capture.
 public struct USBDeviceTarget: Codable, Hashable, Sendable {
+  public static let appleVendorID: UInt16 = 0x05AC
+
   public let busNumber: UInt8
   public let portNumbers: [UInt8]
   public let vendorID: UInt16
@@ -19,6 +21,8 @@ public struct USBDeviceTarget: Codable, Hashable, Sendable {
     self.serialNumber = serialNumber
   }
 
+  public var isAppleDevice: Bool { vendorID == Self.appleVendorID }
+
   public var routeDescription: String {
     "\(busNumber)-" + portNumbers.map(String.init).joined(separator: ".")
   }
@@ -28,14 +32,24 @@ public struct USBDeviceChoice: Identifiable, Hashable, Sendable {
   public let id: UInt64
   public let name: String
   public let target: USBDeviceTarget?
+  public let kind: DeviceKind
+  public let appleUUID: String?
 
-  public init(id: UInt64, name: String, target: USBDeviceTarget?) {
+  public init(
+    id: UInt64, name: String, target: USBDeviceTarget?,
+    kind: DeviceKind = .androidMTP, appleUUID: String? = nil
+  ) {
     self.id = id
     self.name = name
     self.target = target
+    self.kind = kind
+    self.appleUUID = appleUUID
   }
 
   public var label: String {
+    if kind == .appleMedia {
+      return "\(name) · \(L10n.text("iOS 相册"))"
+    }
     guard let target else { return name }
     return "\(name) · USB \(target.routeDescription)"
   }

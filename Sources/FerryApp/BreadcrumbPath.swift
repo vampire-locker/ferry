@@ -27,8 +27,9 @@ struct BreadcrumbPath: View {
           } label: {
             Text(location.name)
               .foregroundStyle(
-                location.id == model.folders.count ? Color.primary : Color.accentColor
+                location.id == model.folders.count ? FerryTheme.inkStrong : FerryTheme.muted
               )
+              .fontWeight(location.id == model.folders.count ? .medium : .regular)
               .padding(.vertical, 3)
           }
           .buttonStyle(.plain)

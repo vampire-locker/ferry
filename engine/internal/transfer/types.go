@@ -27,9 +27,21 @@ type BrowsingDevice interface {
 	Sizes(context.Context, uint32, uint32) ([]ObjectSize, error)
 }
 
+// Optional two-phase browsing optimization: allows initial listing to skip
+// expensive DateModified (0xdc09) reads and backfill them in a follow-up request.
+type ProgressiveBrowsingDevice interface {
+	ListForBrowseOptions(context.Context, uint32, uint32, bool, bool) ([]Entry, error)
+	Dates(context.Context, uint32, uint32) ([]ObjectDate, error)
+}
+
 type ObjectSize struct {
 	ID   uint32 `json:"id"`
 	Size int64  `json:"size"`
+}
+
+type ObjectDate struct {
+	ID       uint32 `json:"id"`
+	Modified int64  `json:"modified"`
 }
 
 type Storage struct {
@@ -46,6 +58,7 @@ type Entry struct {
 	IsDirectory bool   `json:"isDirectory"`
 	Size        int64  `json:"size"`
 	Modified    int64  `json:"modified"`
+	IsLivePhoto bool   `json:"isLivePhoto,omitempty"`
 }
 
 // USBTarget routes every request, including helper restarts, to one phone.
@@ -79,14 +92,19 @@ type Request struct {
 	// Empty preserves the legacy task-folder layout for older CLI clients.
 	DownloadLayout       string            `json:"downloadLayout,omitempty"`
 	ReportDirectory      string            `json:"reportDirectory,omitempty"`
-	UsePhotoCreationDate bool              `json:"usePhotoCreationDate,omitempty"`
-	ArchivePhotosByMonth bool              `json:"archivePhotosByMonth,omitempty"`
-	ArchiveVideosByMonth bool              `json:"archiveVideosByMonth,omitempty"`
-	PromptConflicts      bool              `json:"promptConflicts,omitempty"`
+	UsePhotoCreationDate     bool              `json:"usePhotoCreationDate,omitempty"`
+	ArchivePhotosByMonth     bool              `json:"archivePhotosByMonth,omitempty"`
+	ArchiveVideosByMonth     bool              `json:"archiveVideosByMonth,omitempty"`
+	ExportLivePhotoCompanion *bool             `json:"exportLivePhotoCompanion,omitempty"`
+	PromptConflicts          bool              `json:"promptConflicts,omitempty"`
 	ConflictDecision     *ConflictDecision `json:"conflictDecision,omitempty"`
 	ShowHiddenFiles      bool              `json:"showHiddenFiles"`
 	// Omitted preserves the full-metadata behavior of existing CLI clients.
 	IncludeSizes *bool `json:"includeSizes,omitempty"`
+	// Optional: omit or true includes DateModified; false defers it for fast first paint.
+	IncludeModified *bool `json:"includeModified,omitempty"`
+	// Optional runtime language override synced from the UI between tasks.
+	Language string `json:"language,omitempty"`
 }
 
 type Event struct {
@@ -103,12 +121,14 @@ type Event struct {
 	Storages         []Storage         `json:"storages,omitempty"`
 	Entries          []Entry           `json:"entries,omitempty"`
 	Sizes            []ObjectSize      `json:"sizes,omitempty"`
+	Dates            []ObjectDate      `json:"dates,omitempty"`
 	CurrentFile      string            `json:"currentFile,omitempty"`
 	Completed        int               `json:"completed,omitempty"`
 	Total            int               `json:"total,omitempty"`
 	Bytes            int64             `json:"bytes,omitempty"`
 	TotalBytes       int64             `json:"totalBytes,omitempty"`
 	Output           string            `json:"output,omitempty"`
+	CompanionOutput  string            `json:"companionOutput,omitempty"`
 	ReportPath       string            `json:"reportPath,omitempty"`
 	State            string            `json:"state,omitempty"`
 	Conflict         *DownloadConflict `json:"conflict,omitempty"`

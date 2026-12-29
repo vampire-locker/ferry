@@ -29,7 +29,7 @@ func (d *Device) OpenSession() error {
 
 	// If opening the session fails, we want to be able to reset
 	// the device, so don't do sanity checks afterwards.
-	if err := openSessionWithRecovery(d.detached, func() error {
+	if err := openSessionWithRecovery(d.claimed, func() error {
 		rep = Container{}
 		return d.runTransaction(&req, &rep, nil, nil, 0, EmptyProgressFunc)
 	}, d.CloseSession); err != nil {

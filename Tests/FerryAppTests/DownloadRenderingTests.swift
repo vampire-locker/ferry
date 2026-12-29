@@ -338,6 +338,110 @@ final class DownloadRenderingTests: XCTestCase {
     XCTAssertEqual(model.visibleEntries.count, 43000)
   }
 
+  func testFocusedTableSelectionAndSelectAllStayMonochromeWithoutSystemBlue() async throws {
+    _ = NSApplication.shared
+    let domain = "ferry-table-mono-\(UUID().uuidString)"
+    let preferences = UserDefaults(suiteName: domain)!
+    defer { preferences.removePersistentDomain(forName: domain) }
+    let model = AppModel(runner: RenderEngine(), usbMonitor: RenderUSB(), preferences: preferences)
+    defer { model.shutdown() }
+    model.demo = true
+    model.storageID = 1
+    model.storages = [
+      DeviceStorage(id: 1, name: "Internal", capacity: 1_000_000_000, free: 500_000_000)
+    ]
+    model.entries = [
+      RemoteEntry(id: 1, storageID: 1, name: "DCIM", isDirectory: true, size: 0, modified: 1_760_000_000),
+      RemoteEntry(id: 2, storageID: 1, name: "IMG_0001.HEIC", isDirectory: false, size: 3_200_000, modified: 1_760_000_100, isLivePhoto: true),
+      RemoteEntry(id: 3, storageID: 1, name: "IMG_0002.JPG", isDirectory: false, size: 2_400_000, modified: 1_760_000_200),
+      RemoteEntry(id: 4, storageID: 1, name: "VID_0003.MP4", isDirectory: false, size: 18_500_000, modified: 1_760_000_300),
+      RemoteEntry(id: 5, storageID: 1, name: "IMG_0004.JPG", isDirectory: false, size: 1_800_000, modified: 1_760_000_400),
+    ]
+
+    for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+      let resolved = NSAppearance(named: appearance)
+      let previous = NSApp.appearance
+      NSApp.appearance = resolved
+      defer { NSApp.appearance = previous }
+
+      let window = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 1020, height: 640),
+        styleMask: [.titled, .closable, .resizable],
+        backing: .buffered, defer: false)
+      window.isReleasedWhenClosed = false
+      window.appearance = resolved
+      let host = NSHostingView(rootView: ContentView(model: model))
+      window.contentView = host
+      defer {
+        window.contentView = nil
+        window.close()
+      }
+
+      try await waitUntil(host: host) {
+        !model.filtering && model.visibleEntries.count == 5 && self.findTable(in: host) != nil
+      }
+      let table = try XCTUnwrap(findTable(in: host))
+
+      // Simulate clicking a non-checkbox row (table becomes firstResponder), then Select All.
+      window.makeKey()
+      XCTAssertTrue(window.makeFirstResponder(table))
+      table.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
+      try await Task.sleep(nanoseconds: 60_000_000)
+      host.layoutSubtreeIfNeeded()
+
+      model.selectAllVisible()
+      try await waitUntil(host: host) {
+        table.selectionHighlightStyle == .none && table.selectedRowIndexes.count == 5
+      }
+      try await Task.sleep(nanoseconds: 60_000_000)
+      host.layoutSubtreeIfNeeded()
+
+      XCTAssertEqual(table.selectionHighlightStyle, .none)
+      var highlightedRowCount = 0
+      table.enumerateAvailableRowViews { rowView, _ in
+        XCTAssertEqual(rowView.selectionHighlightStyle, .none)
+        XCTAssertFalse(rowView.isEmphasized)
+        if let highlight = rowView.subviews.first(where: { $0 is FerryTableRowSelectionView })
+          as? FerryTableRowSelectionView,
+          !highlight.isHidden
+        {
+          highlightedRowCount += 1
+        }
+      }
+      XCTAssertEqual(highlightedRowCount, 5)
+
+      // Render the focused, all-selected table and verify zero bright system-blue accent pixels!
+      let bitmap = try XCTUnwrap(table.bitmapImageRepForCachingDisplay(in: table.bounds))
+      table.cacheDisplay(in: table.bounds, to: bitmap)
+      var brightBluePixels = 0
+      let width = bitmap.pixelsWide
+      let height = bitmap.pixelsHigh
+      for y in stride(from: 0, to: height, by: 2) {
+        for x in stride(from: 0, to: width, by: 2) {
+          guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+          let r = color.redComponent
+          let g = color.greenComponent
+          let b = color.blueComponent
+          if b > 0.55 && (b - r) > 0.25 && (b - g) > 0.12 {
+            brightBluePixels += 1
+          }
+        }
+      }
+      XCTAssertEqual(
+        brightBluePixels, 0,
+        "Focused table selection must stay monochrome Zinc, never system blue (\(appearance.rawValue))")
+
+      if let dumpDir = ProcessInfo.processInfo.environment["FERRY_TABLE_SNAPSHOT_DIR"] {
+        let dir = URL(fileURLWithPath: dumpDir, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let full = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        host.cacheDisplay(in: host.bounds, to: full)
+        try XCTUnwrap(full.representation(using: .png, properties: [:])).write(
+          to: dir.appendingPathComponent("focused-table-\(appearance.rawValue).png"))
+      }
+    }
+  }
+
   private func waitUntil(host: NSView, _ predicate: () -> Bool) async throws {
     for _ in 0..<1500 {
       host.layoutSubtreeIfNeeded()

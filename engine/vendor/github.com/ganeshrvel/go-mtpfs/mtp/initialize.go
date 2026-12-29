@@ -15,11 +15,13 @@ func activateAlternateSetting(wanted byte, get func() (byte, error), set func(by
 	return set(wanted)
 }
 
-// Only a captured device with a complete MTP response permits session recovery.
+// Only an exclusively claimed interface with a complete MTP response permits
+// bounded session recovery (covering both driver-detach capture and passwordless
+// ptpcamerad release, which can leave an orphaned MTP session on the phone).
 // USB/synchronization errors never trigger more traffic or a device reset.
-func openSessionWithRecovery(captured bool, open, close func() error) error {
+func openSessionWithRecovery(claimed bool, open, close func() error) error {
 	err := open()
-	if !captured || err != RCError(RC_SessionAlreadyOpened) {
+	if !claimed || err != RCError(RC_SessionAlreadyOpened) {
 		return err
 	}
 	if err := close(); err != nil {

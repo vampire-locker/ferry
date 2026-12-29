@@ -1,5 +1,7 @@
+import AppKit
 import FerryCore
 import Foundation
+import SwiftUI
 import XCTest
 
 @testable import FerryApp
@@ -14,14 +16,29 @@ private final class NavigationEngine: EngineRunning, @unchecked Sendable {
   @ThreadSafeTestValue var requests: [EngineRequest] = []
   @ThreadSafeTestValue var directories: [TestDirectory: [RemoteEntry]] = [:]
   @ThreadSafeTestValue var fastListing = false
+  @ThreadSafeTestValue var progressiveDates = false
   @ThreadSafeTestValue var incompleteSizes = false
   @ThreadSafeTestValue var holdListing = false
+  @ThreadSafeTestValue var holdDates = false
+  @ThreadSafeTestValue var holdSizes = false
   @ThreadSafeTestValue var failAfterListing = false
   @ThreadSafeTestValue var pending: AsyncThrowingStream<EngineEvent, Error>.Continuation? = nil
+  @ThreadSafeTestValue var pendingDates:
+    (EngineRequest, AsyncThrowingStream<EngineEvent, Error>.Continuation)? = nil
+  @ThreadSafeTestValue var pendingSizes:
+    (EngineRequest, AsyncThrowingStream<EngineEvent, Error>.Continuation)? = nil
 
   private func listing(for request: EngineRequest) -> EngineEvent {
     var entries =
       directories[TestDirectory(storage: request.storageID, parent: request.parentID)] ?? []
+    if request.operation == "info" {
+      let wanted = Set(request.objectIDs)
+      let matched = entries.filter { wanted.contains($0.id) }
+      let data =
+        Data("{\"type\":\"inspected\",\"entries\":".utf8)
+        + (try! JSONEncoder().encode(matched)) + Data("}".utf8)
+      return try! JSONDecoder().decode(EngineEvent.self, from: data)
+    }
     if request.operation == "sizes" {
       let values = entries.filter { !incompleteSizes || $0.isDirectory }.map {
         ["id": Int64($0.id), "size": $0.size]
@@ -29,8 +46,16 @@ private final class NavigationEngine: EngineRunning, @unchecked Sendable {
       let data = try! JSONSerialization.data(withJSONObject: ["type": "sized", "sizes": values])
       return try! JSONDecoder().decode(EngineEvent.self, from: data)
     }
+    if request.operation == "dates" {
+      let values = entries.map { ["id": Int64($0.id), "modified": $0.modified] }
+      let data = try! JSONSerialization.data(withJSONObject: ["type": "dated", "dates": values])
+      return try! JSONDecoder().decode(EngineEvent.self, from: data)
+    }
     if fastListing && request.includeSizes == false {
       entries = entries.map { $0.isDirectory ? $0 : $0.replacingSize(-1) }
+    }
+    if progressiveDates && request.includeModified == false {
+      entries = entries.map { $0.isDirectory ? $0.replacingModified(0) : $0.replacingModified(-1) }
     }
     let data =
       Data("{\"type\":\"listed\",\"entries\":".utf8)
@@ -56,6 +81,12 @@ private final class NavigationEngine: EngineRunning, @unchecked Sendable {
           try! JSONDecoder().decode(
             EngineEvent.self,
             from: Data("{\"type\":\"completed\",\"state\":\"completed\"}".utf8)))
+      } else if request.operation == "dates" && holdDates {
+        pendingDates = (request, continuation)
+        return
+      } else if request.operation == "sizes" && holdSizes {
+        pendingSizes = (request, continuation)
+        return
       } else if holdListing {
         pending = continuation
         return
@@ -79,12 +110,34 @@ private final class NavigationEngine: EngineRunning, @unchecked Sendable {
     pending = nil
   }
 
+  func finishHeldDates() {
+    callsLock.lock()
+    defer { callsLock.unlock() }
+    guard let (request, continuation) = pendingDates else { return }
+    pendingDates = nil
+    continuation.yield(listing(for: request))
+    continuation.finish()
+  }
+
+  func finishHeldSizes() {
+    callsLock.lock()
+    defer { callsLock.unlock() }
+    guard let (request, continuation) = pendingSizes else { return }
+    pendingSizes = nil
+    continuation.yield(listing(for: request))
+    continuation.finish()
+  }
+
   func cancel() {}
   func shutdown() {
     callsLock.lock()
     defer { callsLock.unlock() }
     pending?.finish()
     pending = nil
+    pendingDates?.1.finish()
+    pendingDates = nil
+    pendingSizes?.1.finish()
+    pendingSizes = nil
   }
 }
 
@@ -566,5 +619,193 @@ final class DirectoryNavigationTests: XCTestCase {
     model.connect()
     try await waitUntil { !model.busy }
     XCTAssertEqual(model.entries.map(\.id), [70])
+  }
+
+  func testTwoPhaseProgressiveDatesLoadInBackgroundAndPreserveSelection() async throws {
+    let engine = try fixture()
+    engine.fastListing = true
+    engine.progressiveDates = true
+    engine.holdDates = true
+    engine.holdSizes = true
+    let y2024: Int64 = 1_718_452_800  // 2024-06-15 12:00 UTC
+    let y2026: Int64 = 1_781_524_800  // 2026-06-15 12:00 UTC
+    // Build a 40-file Camera directory (> 32 visible batch) so Step A inspects the top 32
+    // visible files immediately, Step B loads full dates, and Step C loads full sizes.
+    var cameraItems: [RemoteEntry] = [try entry(30, "子目录", folder: true, modified: y2024)]
+    for i in 1...40 {
+      let id = UInt32(100 + i)
+      let name = String(format: "IMG_%03d.jpg", i)
+      let modified = i <= 20 ? y2026 : y2024
+      cameraItems.append(try entry(id, name, modified: modified, size: Int64(i * 1000)))
+    }
+    engine.directories[TestDirectory(storage: 1, parent: 20)] = cameraItems
+    let model = AppModel(runner: engine)
+    defer { model.shutdown() }
+    model.connect()
+    try await waitUntil { !model.busy && !model.filtering }
+    // Root directory (parentID == 0) stays single-phase without omitting modified dates.
+    XCTAssertNil(engine.requests.last?.includeModified)
+
+    let dcim = try XCTUnwrap(model.entries.first(where: { $0.id == 10 }))
+    model.open(dcim)
+    try await waitUntil { !model.busy && !model.filtering }
+    XCTAssertFalse(model.hasUnloadedModified)
+
+    let camera = try XCTUnwrap(model.entries.first(where: { $0.id == 20 }))
+    model.open(camera)
+    // Wait until Step A (visible info batch) has finished and Step B (dates) is held.
+    try await waitUntil { !model.busy && !model.filtering && engine.pendingDates != nil }
+    XCTAssertEqual(
+      engine.requests.last(where: { $0.operation == "list" })?.includeModified, false)
+    XCTAssertEqual(engine.requests.filter { $0.operation == "info" }.count, 1)
+    XCTAssertEqual(engine.requests.first(where: { $0.operation == "info" })?.objectIDs.count, 32)
+    // Top 32 visible files already show real Size and Date Modified right away!
+    let firstFile = try XCTUnwrap(model.entries.first(where: { $0.id == 101 }))
+    XCTAssertEqual(firstFile.size, 1000)
+    XCTAssertEqual(firstFile.modified, y2026)
+    // Remaining files (33..40) are still pending full dates/sizes.
+    let lastFile = try XCTUnwrap(model.entries.first(where: { $0.id == 140 }))
+    XCTAssertEqual(lastFile.size, -1)
+    XCTAssertEqual(lastFile.modified, -1)
+    XCTAssertTrue(model.hasUnloadedModified)
+    XCTAssertTrue(model.hasUnloadedSizes)
+    XCTAssertTrue(model.loadingModified)
+    // Partial Step A dates must NOT show misleading partial year counts before full dates arrive.
+    XCTAssertEqual(model.yearOptions.map(\.filter), [.all])
+
+    // User can select items and click Modified sort while background dates are loading.
+    model.setSelected(101, selected: true)
+    XCTAssertEqual(model.selection, [101])
+    model.sortOrder = [KeyPathComparator(\RemoteEntry.modified, order: .reverse)]
+    XCTAssertTrue(model.sorting)
+    XCTAssertEqual(engine.requests.filter { $0.operation == "dates" }.count, 1)
+
+    // Release Step B (full dates) -> Year/Month filters activate, then Step C (full sizes) begins.
+    engine.holdDates = false
+    engine.finishHeldDates()
+    try await waitUntil { !model.hasUnloadedModified && engine.pendingSizes != nil }
+    XCTAssertEqual(model.selection, [101])
+    XCTAssertEqual(model.entries.first(where: { $0.id == 140 })?.modified, y2024)
+    XCTAssertEqual(model.yearOptions.map(\.filter), [.all, .year(2026), .year(2024)])
+    XCTAssertTrue(model.loadingSizes)
+    XCTAssertTrue(model.categoryBreakdown.hasUnknownSizes)
+
+    // Release Step C (full sizes) -> All 40 sizes and category breakdown bytes populate!
+    engine.holdSizes = false
+    engine.finishHeldSizes()
+    try await waitUntil { !model.loadingMetadata && !model.sorting && !model.filtering }
+    XCTAssertFalse(model.hasUnloadedSizes)
+    XCTAssertFalse(model.hasUnloadedModified)
+    XCTAssertEqual(model.selection, [101])
+    XCTAssertEqual(model.entries.first(where: { $0.id == 140 })?.size, 40_000)
+    XCTAssertFalse(model.categoryBreakdown.hasUnknownSizes)
+    XCTAssertEqual(model.categoryBreakdown.imageBytes, Int64((1...40).reduce(0) { $0 + $1 * 1000 }))
+    XCTAssertEqual(engine.requests.filter { $0.operation == "dates" }.count, 1)
+    XCTAssertEqual(engine.requests.filter { $0.operation == "sizes" }.count, 1)
+
+    // Revisiting from cache preserves both loaded dates and sizes with zero extra requests.
+    let totalRequests = engine.requests.count
+    model.up()
+    model.open(camera)
+    XCTAssertFalse(model.hasUnloadedModified)
+    XCTAssertFalse(model.hasUnloadedSizes)
+    XCTAssertEqual(engine.requests.count, totalRequests)
+  }
+
+  func testSmallProgressiveFolderCompletesDatesAndSizesInSingleVisibleInfoBatch() async throws {
+    let engine = try fixture()
+    engine.fastListing = true
+    engine.progressiveDates = true
+    let y2026: Int64 = 1_781_524_800
+    engine.directories[TestDirectory(storage: 1, parent: 20)] = [
+      try entry(50, "a.jpg", modified: y2026, size: 1234),
+      try entry(60, "b.mp4", modified: y2026, size: 5678),
+    ]
+    let model = AppModel(runner: engine)
+    defer { model.shutdown() }
+    try await openCamera(model)
+    try await waitUntil { !model.loadingMetadata && !model.filtering }
+    XCTAssertFalse(model.hasUnloadedSizes)
+    XCTAssertFalse(model.hasUnloadedModified)
+    XCTAssertEqual(model.entries.first(where: { $0.id == 50 })?.size, 1234)
+    XCTAssertEqual(model.entries.first(where: { $0.id == 60 })?.modified, y2026)
+    XCTAssertEqual(model.yearOptions.map(\.filter), [.all, .year(2026)])
+    // Small folder (<= 32 files) finishes via `info` alone, skipping bulk `dates` and `sizes`.
+    XCTAssertEqual(engine.requests.filter { $0.operation == "info" }.count, 1)
+    XCTAssertEqual(engine.requests.filter { $0.operation == "dates" }.count, 0)
+    XCTAssertEqual(engine.requests.filter { $0.operation == "sizes" }.count, 0)
+  }
+
+  func testClearFileFiltersOn45kDirectoryWithSelectionCompletesQuickly() async throws {
+    _ = NSApplication.shared
+    let engine = NavigationEngine()
+    let model = AppModel(runner: engine)
+    defer { model.shutdown() }
+    model.storages = [DeviceStorage(id: 1, name: "内部存储", capacity: 100, free: 50)]
+    model.storageID = 1
+
+    let dec2026: Int64 = 1_797_076_800  // 2026-12-12 12:00 UTC
+    let nov2025: Int64 = 1_762_948_800  // 2025-11-12 12:00 UTC
+    var items: [RemoteEntry] = []
+    items.reserveCapacity(45_068)
+    for i in 0..<45_068 {
+      // Scatter the 1,054 December 2026 photos across the full 45k list (matching real folders
+      // where IMG_, VID_, Screenshot_, hash filenames interleave different months).
+      let isDec = (i % 43 == 0) && (i / 43 < 1_054)
+      items.append(
+        RemoteEntry(
+          id: UInt32(i + 1), storageID: 1,
+          name: isDec ? String(format: "IMG_20261212_%06d.jpg", i) : String(format: "IMG_20251112_%06d.jpg", i),
+          isDirectory: false, size: 4_000_000, modified: isDec ? dec2026 : nov2025))
+    }
+    let yearIndex = DirectoryYearIndex(items)
+    let initialFilter = DirectoryFilterInput(
+      entries: items, yearIndex: yearIndex, yearFilter: .all, mediaFilter: .all,
+      showHiddenFiles: false, query: ""
+    ).evaluate(checkCancellation: {})
+    model.yearIndex = yearIndex
+    model.setEntriesWithPrecomputedFilter(items, filterResult: initialFilter)
+
+    let window = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 1080, height: 740), styleMask: [.titled],
+      backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    let host = NSHostingView(rootView: BrowserPageView(model: model))
+    window.contentView = host
+    host.layoutSubtreeIfNeeded()
+    defer {
+      window.contentView = nil
+      window.close()
+    }
+
+    let expectedDecCount = items.filter { $0.modified == dec2026 }.count
+    // Filter to 2026 / December and select all matching items.
+    model.setYearFilter(.year(2026))
+    try await waitUntil { !model.filtering && model.visibleEntries.count == expectedDecCount }
+    model.setMonthFilter(.month(12))
+    try await waitUntil { !model.filtering && model.visibleEntries.count == expectedDecCount }
+    model.selectAllVisible()
+    XCTAssertEqual(model.selection.count, expectedDecCount)
+    host.layoutSubtreeIfNeeded()
+    try await Task.sleep(nanoseconds: 50_000_000)
+
+    // Now click "清除筛选" — must complete immediately (including native NSTableView layout)
+    // without beachballing and must preserve all 1,049 selected items.
+    let start = CFAbsoluteTimeGetCurrent()
+    model.clearFileFilters()
+    try await waitUntil { !model.filtering && model.visibleEntries.count == 45_068 }
+    let afterFilter = CFAbsoluteTimeGetCurrent()
+    host.layoutSubtreeIfNeeded()
+    let afterLayout = CFAbsoluteTimeGetCurrent()
+    try await Task.sleep(nanoseconds: 50_000_000)
+    XCTAssertFalse(model.filtering)
+    XCTAssertEqual(model.visibleEntries.count, 45_068)
+    XCTAssertEqual(model.selection.count, expectedDecCount)
+    XCTAssertLessThan(afterFilter - start, 0.5)
+    #if DEBUG
+      XCTAssertLessThan(afterLayout - start, 2.0)
+    #else
+      XCTAssertLessThan(afterLayout - start, 0.5)
+    #endif
   }
 }

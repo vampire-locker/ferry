@@ -43,16 +43,21 @@ public struct USBInterfaceDescriptor {
   public let classCode: Int
   public let subclassCode: Int
   public let name: String
+  public let vendorID: UInt16?
 
-  public init(classCode: Int, subclassCode: Int, name: String) {
+  public init(classCode: Int, subclassCode: Int, name: String, vendorID: UInt16? = nil) {
     self.classCode = classCode
     self.subclassCode = subclassCode
     self.name = name
+    self.vendorID = vendorID
   }
 
   public var isMTPCandidate: Bool {
+    // Apple iOS devices expose PTP (6/1) under vendor 0x05AC and are handled
+    // natively via ImageCaptureCore instead of Android libusb/MTP capture.
+    if vendorID == USBDeviceTarget.appleVendorID { return false }
     // Standard still-image/PTP interfaces, plus explicitly named vendor MTP interfaces.
-    (classCode == 6 && subclassCode == 1)
+    return (classCode == 6 && subclassCode == 1)
       || (classCode == 255 && name.uppercased().hasPrefix("MTP"))
   }
 }

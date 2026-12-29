@@ -5,7 +5,7 @@ import XCTest
 
 final class ProtocolTests: XCTestCase {
   func testDurableRecoveryRequestAndConnectionIdentityRoundTrip() throws {
-    var request = EngineRequest(operation: "download", downloadAction: "recover")
+    var request = EngineRequest(operation: "download", downloadAction: "recover", language: "en")
     request.durableRecovery = true
     request.recoveryPath = "/tmp/恢复记录.json"
     request.recoveryIdentity = "stable-phone"
@@ -16,6 +16,7 @@ final class ProtocolTests: XCTestCase {
     XCTAssertEqual(decoded.sourceDirectory, request.sourceDirectory)
     XCTAssertEqual(decoded.recoveryIdentity, "stable-phone")
     XCTAssertEqual(decoded.durableRecovery, true)
+    XCTAssertEqual(decoded.language, "en")
     let event = try JSONDecoder().decode(
       EngineEvent.self,
       from: Data(
@@ -240,5 +241,25 @@ final class ProtocolTests: XCTestCase {
           .utf8))
     XCTAssertEqual(event.objectID, 42)
     XCTAssertEqual(event.output, "/tmp/预览.png")
+
+    let liveListEvent = try JSONDecoder().decode(
+      EngineEvent.self,
+      from: Data(
+        "{\"type\":\"listed\",\"entries\":[{\"id\":9,\"storageID\":1,\"name\":\"IMG_0009.HEIC\",\"isDirectory\":false,\"size\":4096,\"modified\":1700000000,\"isLivePhoto\":true}]}"
+          .utf8))
+    XCTAssertEqual(liveListEvent.entries?.first?.livePhoto, true)
+    XCTAssertEqual(liveListEvent.entries?.first?.kind, L10n.text("实况照片"))
+
+    let livePreviewEvent = try JSONDecoder().decode(
+      EngineEvent.self,
+      from: Data(
+        "{\"type\":\"completed\",\"output\":\"/tmp/IMG_0009.HEIC\",\"companionOutput\":\"/tmp/IMG_0009.MOV\",\"state\":\"completed\"}"
+          .utf8))
+    XCTAssertEqual(livePreviewEvent.companionOutput, "/tmp/IMG_0009.MOV")
+
+    let liveReq = EngineRequest(operation: "download", exportLivePhotoCompanion: false)
+    let liveReqObj = try XCTUnwrap(
+      JSONSerialization.jsonObject(with: JSONEncoder().encode(liveReq)) as? [String: Any])
+    XCTAssertEqual(liveReqObj["exportLivePhotoCompanion"] as? Bool, false)
   }
 }

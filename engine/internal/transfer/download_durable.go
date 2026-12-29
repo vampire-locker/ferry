@@ -400,7 +400,7 @@ func (e *Engine) RecoverDownload(ctx context.Context, req Request, deviceName st
 		selectedRoots[entry.Name] = entry.IsDirectory
 	}
 	for index, item := range j.report.Items {
-		if item.RecoveryIndex != index+1 || !safeRecoveryPath(item.Path) || item.State != "pending" || item.SHA256 != "" || item.RecoveryTarget != "" || item.Entry.Size < 0 || ValidName(item.Entry.Name) != nil || len(manifest.Sources[index]) == 0 || validateSourceParts(manifest.Sources[index]) != nil || manifest.Sources[index][len(manifest.Sources[index])-1] != item.Entry.Name {
+		if item.RecoveryIndex != index+1 || !safeRecoveryPath(item.Path) || item.State != "pending" || item.SHA256 != "" || item.RecoveryTarget != "" || item.Entry.Size < 0 || item.Entry.Modified < 0 || ValidName(item.Entry.Name) != nil || len(manifest.Sources[index]) == 0 || validateSourceParts(manifest.Sources[index]) != nil || manifest.Sources[index][len(manifest.Sources[index])-1] != item.Entry.Name {
 			return nil, "", invalid
 		}
 		expected := append(append([]string{}, req.SourceDirectory...), strings.Split(item.Path, string(filepath.Separator))...)
@@ -441,7 +441,7 @@ func recoveryStorageMatches(expected Storage, selected uint32, storages []Storag
 
 func sameSource(old, current Entry) bool {
 	return old.Name == current.Name && old.IsDirectory == current.IsDirectory &&
-		(old.IsDirectory || (old.Size < 0 || old.Size == current.Size) && old.Modified == current.Modified)
+		(old.IsDirectory || (old.Size < 0 || old.Size == current.Size) && (old.Modified < 0 || old.Modified == current.Modified))
 }
 
 func (j *DownloadJob) relinkSource(ctx context.Context, index int) error {

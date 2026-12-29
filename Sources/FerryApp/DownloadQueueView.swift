@@ -4,34 +4,54 @@ import SwiftUI
 
 struct DownloadQueueView: View {
   let controller: DownloadQueueController
+  let onOrganizeLocally: ((URL) -> Void)?
   @ObservedObject private var presentation: DownloadQueuePresentation
   @State private var reportTask: DownloadTask?
 
-  init(controller: DownloadQueueController) {
+  init(
+    controller: DownloadQueueController,
+    onOrganizeLocally: ((URL) -> Void)? = nil
+  ) {
     self.controller = controller
+    self.onOrganizeLocally = onOrganizeLocally
     self.presentation = controller.presentation
   }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
-      HStack(spacing: 10) {
-        Text(L10n.text("共 \(presentation.rows.count) 个任务"))
-          .font(.subheadline).foregroundStyle(.secondary)
+      HStack(alignment: .center, spacing: 12) {
+        VStack(alignment: .leading, spacing: 4) {
+          Text(L10n.text("下载任务"))
+            .font(.system(size: 21, weight: .semibold))
+            .foregroundStyle(FerryTheme.inkStrong)
+          Text(L10n.text("查看进度、管理队列和打开下载结果"))
+            .font(.system(size: 13))
+            .foregroundStyle(FerryTheme.muted)
+        }
         Spacer(minLength: 0)
+        Text(L10n.text("共 \(presentation.rows.count) 个任务"))
+          .font(.system(size: 12.5))
+          .foregroundStyle(FerryTheme.muted)
         if presentation.hasPaused {
           Button(L10n.text("继续队列")) { controller.resume() }
+            .buttonStyle(FerryPrimaryButtonStyle(compact: true))
         }
         if presentation.hasFinished {
           Button(L10n.text("清理已结束")) {
             controller.dismissFinished()
           }
+          .buttonStyle(FerrySecondaryButtonStyle(compact: true))
           .help(L10n.text("仅移除列表中的已结束任务，不会删除已下载文件。"))
         }
       }
-      .padding(.horizontal, 24).padding(.vertical, 14)
-      Divider()
+      .padding(.horizontal, 36)
+      .padding(.top, 38)
+      .padding(.bottom, 16)
+
       if let error = presentation.recoveryError {
-        Text(error).font(.caption).foregroundStyle(.orange).padding(16)
+        FerryNoticeBanner(message: error)
+          .padding(.horizontal, 36)
+          .padding(.bottom, 12)
       }
       if presentation.rows.isEmpty {
         ContentUnavailableView(
@@ -44,17 +64,11 @@ struct DownloadQueueView: View {
       }
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-    .sheet(item: $reportTask) { task in
-      VStack(spacing: 0) {
-        HStack {
-          Text(L10n.text("传输报告")).font(.headline)
-          Spacer()
-          Button(L10n.text("关闭")) { reportTask = nil }.keyboardShortcut(.cancelAction)
-        }.padding(16)
-        Divider()
-        if let url = task.reportURL { FileTextPreview(url: url) }
+    .background(FerryTheme.canvasBackground)
+    .ferryLightbox(item: $reportTask) { task in
+      if let url = task.reportURL {
+        TransferReportView(url: url) { reportTask = nil }
       }
-      .frame(minWidth: 640, idealWidth: 800, minHeight: 420, idealHeight: 560)
     }
   }
 
@@ -62,15 +76,20 @@ struct DownloadQueueView: View {
     ScrollView {
       LazyVStack(alignment: .leading, spacing: 16) {
         ForEach(presentation.rows) { row in
-          DownloadTaskRowView(row: row, controller: controller) { reportTask = $0 }
+          DownloadTaskRowView(
+            row: row, controller: controller, onOrganizeLocally: onOrganizeLocally
+          ) { reportTask = $0 }
         }
       }
-      .padding(24)
+      .padding(.horizontal, 36)
+      .padding(.top, 4)
+      .padding(.bottom, 32)
+      .frame(maxWidth: 920, alignment: .leading)
+      .frame(maxWidth: .infinity, alignment: .center)
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
-    .background(Color(nsColor: .windowBackgroundColor))
+    .background(FerryTheme.canvasBackground)
   }
-
 }
 
 struct DownloadTaskClockSchedule: TimelineSchedule, Equatable {
@@ -89,6 +108,7 @@ struct DownloadTaskClockSchedule: TimelineSchedule, Equatable {
 struct DownloadTaskRowView: View {
   @ObservedObject var row: DownloadTaskRowModel
   let controller: DownloadQueueController
+  var onOrganizeLocally: ((URL) -> Void)? = nil
   let showReport: (DownloadTask) -> Void
   @State private var clockOrigin = Date()
   @Environment(\.colorScheme) private var colorScheme
@@ -106,17 +126,18 @@ struct DownloadTaskRowView: View {
     VStack(alignment: .leading, spacing: 12) {
       HStack(alignment: .firstTextBaseline, spacing: 10) {
         Text(task.title).font(.subheadline.weight(.semibold))
+          .foregroundStyle(FerryTheme.inkStrong)
           .lineLimit(1).truncationMode(.middle).help(task.title)
         Spacer(minLength: 6)
         Label(stateTitle(task.state), systemImage: stateSymbol(task.state))
           .font(.caption.weight(.medium)).foregroundStyle(stateColor(task.state))
           .padding(.horizontal, 9).padding(.vertical, 4)
-          .background(stateColor(task.state).opacity(0.1), in: Capsule())
+          .background(stateBackground(task.state), in: Capsule())
           .fixedSize()
       }
       if !task.filterSummary.isEmpty {
         Text(task.filterSummary)
-          .font(.caption).foregroundStyle(.secondary)
+          .font(.caption).foregroundStyle(FerryTheme.muted)
           .lineLimit(2).textSelection(.enabled).help(task.filterSummary)
       }
       if task.totalBytes > 0 || task.state == .running || task.state == .cancelling {
@@ -131,67 +152,73 @@ struct DownloadTaskRowView: View {
         statistics(task)
       }
       if let error = task.error {
-        Text(error).font(.caption).foregroundStyle(.orange).lineLimit(2).textSelection(.enabled)
+        Text(error).font(.caption).foregroundStyle(FerryTheme.warningInk).lineLimit(2).textSelection(.enabled)
       }
       if task.skipped > 0 {
-        Text(L10n.text("已跳过 \(task.skipped) 个同名文件")).font(.caption).foregroundStyle(.secondary)
+        Text(L10n.text("已跳过 \(task.skipped) 个同名文件")).font(.caption).foregroundStyle(FerryTheme.muted)
       }
       if task.state == .waiting {
         Text(L10n.text("请在弹窗中选择同名文件或月份目录的处理方式。"))
-          .font(.caption).foregroundStyle(.secondary)
+          .font(.caption).foregroundStyle(FerryTheme.muted)
       }
       if task.state == .cancelling {
         Text(L10n.text("正在结束当前文件或设备操作，随后停止剩余任务。已完成文件会保留；大文件可能需要等待较长时间。"))
-          .font(.caption).foregroundStyle(.secondary)
+          .font(.caption).foregroundStyle(FerryTheme.muted)
       }
-      Divider()
-      HStack(alignment: .center, spacing: 12) {
+      Rectangle().fill(FerryTheme.subtleBorder).frame(height: 1)
+      HStack(alignment: .center, spacing: 8) {
         Text(task.currentFile.isEmpty ? "—" : task.currentFile)
-          .font(.caption).foregroundStyle(.secondary)
+          .font(.system(size: 11.5, design: .monospaced)).foregroundStyle(FerryTheme.muted)
           .lineLimit(1).truncationMode(.middle).help(task.currentFile)
         Spacer(minLength: 0)
         if !task.state.isTerminal {
           Button(task.state == .cancelling ? L10n.text("停止中…") : L10n.text("取消任务")) {
             controller.cancel(task.id)
           }
+          .buttonStyle(FerrySecondaryButtonStyle(compact: true))
           .disabled(task.state == .cancelling)
         } else {
           if task.resumeAvailable {
             Button(L10n.text("继续未完成")) { controller.continueTask(task.id) }
-              .controlSize(.small)
+              .buttonStyle(FerryPrimaryButtonStyle(compact: true))
               .fixedSize(horizontal: true, vertical: false)
               .help(L10n.text("连接原手机后继续，先核验已完成文件，再下载剩余内容。"))
             Button(L10n.text("移除任务")) { controller.removeTask(task.id) }
-              .controlSize(.small)
+              .buttonStyle(FerrySecondaryButtonStyle(compact: true))
               .fixedSize(horizontal: true, vertical: false)
               .help(L10n.text("仅移除列表中的已结束任务，不会删除已下载文件。"))
           }
           if let output = task.output {
             if task.reportURL != nil {
-              Button(L10n.text("查看报告")) { showReport(task) }.controlSize(.small)
+              Button(L10n.text("查看报告")) { showReport(task) }
+                .buttonStyle(FerrySecondaryButtonStyle(compact: true))
                 .fixedSize(horizontal: true, vertical: false)
             }
+            if task.state == .completed, let onOrganizeLocally {
+              Button(L10n.text("本地整理")) { onOrganizeLocally(output) }
+                .buttonStyle(FerrySecondaryButtonStyle(compact: true))
+                .fixedSize(horizontal: true, vertical: false)
+                .help(L10n.text("前往本地工具，快捷选择此下载目录进行日期修复、查重、归档或动态照片处理。"))
+            }
             Button(L10n.text("打开文件夹")) { NSWorkspace.shared.open(output) }
-              .controlSize(.small)
+              .buttonStyle(FerrySecondaryButtonStyle(compact: true))
               .fixedSize(horizontal: true, vertical: false)
           }
         }
       }
-      .buttonStyle(.bordered).controlSize(.small)
     }
     .padding(20)
     .frame(maxWidth: .infinity, alignment: .leading)
-    .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 14))
+    .background(FerryTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     .overlay {
-      RoundedRectangle(cornerRadius: 14)
+      RoundedRectangle(cornerRadius: 14, style: .continuous)
         .strokeBorder(
-          task.state == .running
-            ? Color.accentColor.opacity(0.45)
-            : Color.primary.opacity(colorScheme == .dark ? 0.18 : 0.12),
-          lineWidth: 1
+          task.state == .running ? FerryTheme.focusBorder : FerryTheme.border,
+          lineWidth: task.state == .running ? 1.2 : 1
         )
         .allowsHitTesting(false)
     }
+    .shadow(color: FerryTheme.shadowTiny, radius: 2, y: 1)
   }
 
   private func statistics(_ task: DownloadTask) -> some View {
@@ -221,8 +248,9 @@ struct DownloadTaskRowView: View {
 
   private func metric(_ title: String, value: String) -> some View {
     VStack(alignment: .leading, spacing: 4) {
-      Text(title).font(.caption).foregroundStyle(.secondary)
+      Text(title).font(.caption).foregroundStyle(FerryTheme.muted)
       Text(value).font(.subheadline.weight(.medium)).monospacedDigit()
+        .foregroundStyle(FerryTheme.inkStrong)
         .lineLimit(1).minimumScaleFactor(0.8).help(value)
     }
     .frame(maxWidth: .infinity, alignment: .leading)
@@ -266,9 +294,17 @@ private func stateSymbol(_ state: DownloadTaskState) -> String {
 
 private func stateColor(_ state: DownloadTaskState) -> Color {
   switch state {
-  case .completed: return .accentColor
-  case .failed: return .orange
-  default: return .secondary
+  case .completed: return FerryTheme.brand
+  case .failed: return FerryTheme.warningInk
+  default: return FerryTheme.inkSecondary
+  }
+}
+
+private func stateBackground(_ state: DownloadTaskState) -> Color {
+  switch state {
+  case .completed: return FerryTheme.brandSoft
+  case .failed: return FerryTheme.warningBackground
+  default: return FerryTheme.surfaceSubtle
   }
 }
 
@@ -296,11 +332,11 @@ struct DownloadStatusBar: View {
           presentation.pendingTaskCount > 0
             ? L10n.text("\(presentation.pendingTaskCount) 项任务待完成") : L10n.text("查看下载任务")
         )
-        .foregroundStyle(.secondary).fixedSize()
-        Image(systemName: "chevron.right").foregroundStyle(.secondary)
+        .foregroundStyle(FerryTheme.muted).fixedSize()
+        Image(systemName: "chevron.right").foregroundStyle(FerryTheme.muted)
       }
       .font(.caption).monospacedDigit()
-      .padding(.horizontal, 20)
+      .padding(.horizontal, 24)
       .frame(height: Self.height)
       .contentShape(Rectangle())
     }
@@ -314,7 +350,7 @@ private struct FocusedDownloadStatus: View {
   var body: some View {
     Label(stateTitle(row.task.state), systemImage: stateSymbol(row.task.state))
       .foregroundStyle(stateColor(row.task.state)).fixedSize()
-    Text(row.task.title).lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
+    Text(row.task.title).lineLimit(1).truncationMode(.middle).foregroundStyle(FerryTheme.muted)
     Spacer(minLength: 8)
     if row.task.state == .running && row.task.totalBytes > 0 {
       ProgressView(value: Display.progress(bytes: row.task.transferred, total: row.task.totalBytes))

@@ -122,5 +122,9 @@
   "恢复记录缺少原始选择信息。": "The recovery record is missing the original selection.",
   "恢复记录超过安全大小限制，请分批下载。": "Recovery records exceed the size limit. Split the download into smaller tasks.",
   "手机或下载设置不匹配，无法恢复此任务。": "The phone or download settings do not match this task.",
-  "原手机存储不匹配或无法唯一识别。": "The original phone storage does not match or cannot be uniquely identified."
+  "原手机存储不匹配或无法唯一识别。": "The original phone storage does not match or cannot be uniquely identified.",
+  "未找到支持 MTP 的手机": "no MTP devices found",
+  "正在读取修改时间…": "Loading modification dates…",
+  "设备不支持单独读取修改时间，请刷新目录。": "This device does not support loading dates separately. Refresh the folder.",
+  "批量查询对象数量超出限制": "Batch metadata query object count exceeds the limit."
 }

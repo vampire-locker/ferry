@@ -35,6 +35,23 @@ full = request(dict(base, operation='list', parentID=10, includeSizes=True))[-1]
 assert {row['id']: row['size'] for row in full} == sizes
 assert request(dict(base, operation='sizes', parentID=10, deviceKey='wrong'), expected=1)[-1]['type'] == 'error'
 
+progressive = request(dict(base, operation='list', parentID=10, includeSizes=False, includeModified=False))[-1]['entries']
+assert len(progressive) == 12 and all(row['size'] == -1 and row['modified'] == -1 for row in progressive)
+inspected_event = request(dict(base, operation='info', parentID=10, objectIDs=[111, 112, 111]))[-1]
+assert inspected_event['type'] == 'inspected'
+inspected = {row['id']: (row['size'], row['modified']) for row in inspected_event['entries']}
+assert set(inspected.keys()) == {111, 112}
+for row in full:
+    if row['id'] in inspected:
+        assert inspected[row['id']] == (row['size'], row['modified'])
+assert request(dict(base, operation='info', parentID=10, objectIDs=[]), expected=1)[-1]['type'] == 'error'
+assert request(dict(base, operation='info', parentID=10, objectIDs=[111], deviceKey='wrong'), expected=1)[-1]['type'] == 'error'
+date_event = request(dict(base, operation='dates', parentID=10))[-1]
+assert date_event['type'] == 'dated'
+dates = {row['id']: row['modified'] for row in date_event['dates']}
+assert {row['id']: row['modified'] for row in full} == dates
+assert request(dict(base, operation='dates', parentID=10, deviceKey='wrong'), expected=1)[-1]['type'] == 'error'
+
 def serial_request(proc, payload):
     proc.stdin.write(json.dumps(payload) + '\n')
     proc.stdin.flush()
@@ -310,4 +327,28 @@ with tempfile.TemporaryDirectory(prefix='ferry-conflicts-') as destination, \
             proc.stdin.close()
             proc.wait(timeout=10)
 
-print('PASS engine fast-list/sizes/connect/list/download, direct/folder/month-archive layouts, interactive keep/skip/replace policies and month aliases, separate reports, cooperative file-boundary queue/browse/cancel/EOF, identity/USB/task guards, 18 file hashes, media preview/thumbnail batches, cancel, partial cleanup')
+# Runtime language switching in --serve mode applies between requests without restarting helper.
+with subprocess.Popen([engine, '--demo', '--serve'], stdin=subprocess.PIPE,
+                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as proc:
+    try:
+        events = serial_request(proc, {'operation': 'connect', 'language': 'en'})
+        assert events[-1]['type'] == 'ready'
+        assert any(e.get('type') == 'status' and 'Connecting' in e.get('message', '') for e in events), events
+        connected_en = events[-2]
+        assert connected_en['type'] == 'connected'
+        assert connected_en['deviceName'] == 'Demo Android phone'
+
+        events = serial_request(proc, dict(base, operation='list', parentID=0, language='zh-Hans'))
+        assert events[-1]['type'] == 'ready'
+        assert any(e.get('type') == 'status' and '正在读取目录' in e.get('message', '') for e in events), events
+
+        events = serial_request(proc, dict(base, operation='list', deviceKey='wrong', language='en'))
+        assert events[-1]['type'] == 'error'
+        assert 'changed' in events[-1].get('message', '').lower(), events
+        assert proc.wait(timeout=10) == 1
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=10)
+
+print('PASS engine fast-list/sizes/connect/list/download, direct/folder/month-archive layouts, interactive keep/skip/replace policies and month aliases, separate reports, cooperative file-boundary queue/browse/cancel/EOF, runtime language switch, identity/USB/task guards, 18 file hashes, media preview/thumbnail batches, cancel, partial cleanup')

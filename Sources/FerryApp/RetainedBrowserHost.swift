@@ -6,24 +6,30 @@ import SwiftUI
 struct RetainedBrowserHost: NSViewRepresentable {
   let model: AppModel
   let isVisible: Bool
+  var localizationRevision: Int = 0
   @Environment(\.locale) private var locale
 
   func makeNSView(context: Context) -> RetainedBrowserContainer {
-    RetainedBrowserContainer(model: model, locale: locale)
+    RetainedBrowserContainer(
+      model: model, locale: locale, localizationRevision: localizationRevision)
   }
   func updateNSView(_ view: RetainedBrowserContainer, context: Context) {
-    view.update(model: model, locale: locale, isVisible: isVisible)
+    view.update(
+      model: model, locale: locale, localizationRevision: localizationRevision,
+      isVisible: isVisible)
   }
 }
 
 final class RetainedBrowserContainer: NSView {
   private(set) var model: AppModel
   private var locale: Locale
+  private var localizationRevision: Int
   let hostingView: NSHostingView<AnyView>
 
-  init(model: AppModel, locale: Locale) {
+  init(model: AppModel, locale: Locale, localizationRevision: Int) {
     self.model = model
     self.locale = locale
+    self.localizationRevision = localizationRevision
     hostingView = NSHostingView(rootView: Self.root(model: model, locale: locale))
     super.init(frame: .zero)
     autoresizesSubviews = false
@@ -31,10 +37,13 @@ final class RetainedBrowserContainer: NSView {
   }
   required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-  func update(model: AppModel, locale: Locale, isVisible: Bool) {
-    if self.model !== model || self.locale != locale {
+  func update(model: AppModel, locale: Locale, localizationRevision: Int, isVisible: Bool) {
+    if self.model !== model || self.locale != locale
+      || self.localizationRevision != localizationRevision
+    {
       self.model = model
       self.locale = locale
+      self.localizationRevision = localizationRevision
       hostingView.rootView = Self.root(model: model, locale: locale)
     }
     if isHidden == isVisible {
@@ -54,7 +63,6 @@ final class RetainedBrowserContainer: NSView {
     AnyView(
       BrowserPageView(model: model)
         .environment(\.locale, locale)
-        .tint(ferryAccent)
-        .background(Color(nsColor: .controlBackgroundColor)))
+        .background(FerryTheme.canvasBackground))
   }
 }

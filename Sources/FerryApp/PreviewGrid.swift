@@ -102,14 +102,24 @@ private struct PreviewCell: View {
 
   var body: some View {
     VStack(spacing: 8) {
-      ZStack(alignment: .bottomTrailing) {
-        RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor))
+      ZStack {
+        RoundedRectangle(cornerRadius: 9, style: .continuous)
+          .fill(FerryTheme.previewStageBackground)
+          .overlay {
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+              .strokeBorder(FerryTheme.subtleBorder, lineWidth: 0.75)
+          }
         if let image = media.thumbnail(for: entry) {
-          Image(nsImage: image).resizable().scaledToFit().padding(4)
+          Image(nsImage: image)
+            .resizable()
+            .scaledToFit()
+            .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(6)
         } else {
           VStack(spacing: 8) {
             Image(systemName: entry.symbol).font(.system(size: 46, weight: .light))
-              .foregroundStyle(entry.isDirectory ? Color.accentColor : .secondary)
+              .foregroundStyle(entry.isDirectory ? FerryTheme.categoryFolder : FerryTheme.muted)
             if let issue = media.thumbnailIssue(for: entry) {
               Button(L10n.text("重试缩略图")) { media.retryThumbnails(entry) }
                 .buttonStyle(.borderless).font(.caption).help(issue)
@@ -119,39 +129,59 @@ private struct PreviewCell: View {
             }
           }.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+      }
+      .overlay(alignment: .bottomTrailing) {
         if entry.isVideo {
           Image(systemName: "play.circle.fill").font(.title2)
             .foregroundStyle(.white, .black.opacity(0.65)).padding(8)
         }
       }
+      .overlay(alignment: .topLeading) {
+        if entry.livePhoto {
+          HStack(spacing: 3) {
+            Image(systemName: "livephoto").font(.system(size: 9.5, weight: .semibold))
+            Text(L10n.text("实况")).font(.system(size: 9.5, weight: .semibold))
+          }
+          .foregroundStyle(.white)
+          .padding(.horizontal, 6).padding(.vertical, 3)
+          .background(.black.opacity(0.62), in: Capsule())
+          .padding(6)
+        }
+      }
       .frame(height: 112)
-      HStack(alignment: .top, spacing: 5) {
-        Toggle(
-          L10n.text("选择 \(entry.name)"),
-          isOn: Binding(
-            get: { model.selection.contains(entry.id) },
-            set: {
-              focus()
-              model.setSelected(entry.id, selected: $0)
-            }
-          )
-        ).toggleStyle(.checkbox).labelsHidden()
-        Text(entry.name).font(.callout).lineLimit(2)
+      HStack(alignment: .top, spacing: 6) {
+        FerryCheckmarkBox(
+          isOn: model.selection.contains(entry.id),
+          accessibilityLabel: L10n.text("选择 \(entry.name)")
+        ) {
+          focus()
+          model.setSelected(entry.id, selected: !model.selection.contains(entry.id))
+        }
+        .padding(.top, 1.5)
+        Text(entry.name)
+          .font(.system(size: 12.5, weight: .medium))
+          .foregroundStyle(FerryTheme.inkStrong)
+          .lineLimit(2)
           .frame(maxWidth: .infinity, alignment: .leading)
       }
       Text(entry.isDirectory ? L10n.text("文件夹") : entry.sizeDescription)
-        .font(.caption).foregroundStyle(.secondary)
+        .font(.system(size: 11.5)).foregroundStyle(FerryTheme.muted)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
     .padding(8)
     .background(
-      model.selection.contains(entry.id) ? Color.accentColor.opacity(0.14) : .clear,
-      in: RoundedRectangle(cornerRadius: 10)
+      model.selection.contains(entry.id) ? FerryTheme.navActiveBackground.opacity(0.75) : .clear,
+      in: RoundedRectangle(cornerRadius: 12, style: .continuous)
     )
     .overlay {
-      RoundedRectangle(cornerRadius: 10)
-        .stroke(model.selection.contains(entry.id) ? Color.accentColor : .clear, lineWidth: 1.5)
+      RoundedRectangle(cornerRadius: 12, style: .continuous)
+        .strokeBorder(
+          model.selection.contains(entry.id) ? FerryTheme.focusBorder : .clear, lineWidth: 1.25)
     }
+    .shadow(
+      color: model.selection.contains(entry.id) ? FerryTheme.shadowTiny : .clear,
+      radius: 4, y: 1.5
+    )
     .contentShape(Rectangle())
     .background {
       if entry.isThumbnailEligible {

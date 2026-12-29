@@ -300,4 +300,228 @@ final class EngineRunnerTests: XCTestCase {
       XCTAssertEqual(error.localizedDescription, L10n.text("传输引擎意外退出（\(7)），请重新连接手机。"))
     }
   }
+
+  func testPlainConnectionSucceedsWithoutReleasingCameraDaemonOrAuthorizing() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let suite = "ferry.test.plain.\(UUID().uuidString)"
+    let prefs = try XCTUnwrap(UserDefaults(suiteName: suite))
+    defer { prefs.removePersistentDomain(forName: suite) }
+    prefs.set(true, forKey: EngineRunner.usbCapturePreferenceKey)
+    prefs.set(true, forKey: EngineRunner.passwordlessCameraReleasePreferenceKey)
+
+    let helper = directory.appendingPathComponent("plain-helper")
+    let script = """
+      #!/bin/sh
+      args="$*"
+      while read request; do
+        case "$request" in
+          *'"operation":"connect"'*)
+            printf '{"type":"connected","deviceName":"%s","deviceKey":"k1","storages":[]}\\n' "$args"
+            printf '%s\\n' '{"type":"ready"}'
+            ;;
+          *'"operation":"list"'*)
+            printf '%s\\n' '{"type":"listed","entries":[]}'
+            printf '%s\\n' '{"type":"ready"}'
+            ;;
+        esac
+      done
+      """
+    try Data(script.utf8).write(to: helper)
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: helper.path)
+
+    let releaser = MockCameraDaemonReleaser(shouldRelease: true)
+    let runner = EngineRunner(
+      executable: helper, preferences: prefs, cameraDaemonReleaser: releaser)
+    defer { runner.shutdown() }
+
+    var connectedArgs = ""
+    for try await event in runner.events(for: EngineRequest(operation: "connect"), demo: false) {
+      if event.type == "connected" { connectedArgs = event.deviceName ?? "" }
+    }
+    XCTAssertEqual(connectedArgs, "--serve")
+    XCTAssertEqual(releaser.callCount, 0)
+    let sessionID = try XCTUnwrap(runner.sessionIdentifier)
+
+    var listed = false
+    for try await event in runner.events(
+      for: EngineRequest(operation: "list", deviceKey: "k1", storageID: 1), demo: false)
+    {
+      if event.type == "listed" { listed = true }
+    }
+    XCTAssertTrue(listed)
+    XCTAssertEqual(runner.sessionIdentifier, sessionID)
+    XCTAssertEqual(releaser.callCount, 0)
+  }
+
+  func testUSBBusyTriggersPasswordlessCameraReleaseAndReusesPlainSession() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let suite = "ferry.test.pwless.\(UUID().uuidString)"
+    let prefs = try XCTUnwrap(UserDefaults(suiteName: suite))
+    defer { prefs.removePersistentDomain(forName: suite) }
+    prefs.set(true, forKey: EngineRunner.usbCapturePreferenceKey)
+    prefs.set(true, forKey: EngineRunner.passwordlessCameraReleasePreferenceKey)
+
+    let marker = directory.appendingPathComponent("released")
+    let helper = directory.appendingPathComponent("busy-then-ok-helper")
+    let script = """
+      #!/bin/sh
+      args="$*"
+      while read request; do
+        if [ ! -e "\(marker.path)" ]; then
+          printf '%s\\n' '{"type":"error","state":"usb_busy","message":"USB busy"}'
+          exit 1
+        fi
+        case "$request" in
+          *'"operation":"connect"'*)
+            printf '{"type":"connected","deviceName":"%s","deviceKey":"k1","storages":[]}\\n' "$args"
+            printf '%s\\n' '{"type":"ready"}'
+            ;;
+          *'"operation":"list"'*)
+            printf '%s\\n' '{"type":"listed","entries":[]}'
+            printf '%s\\n' '{"type":"ready"}'
+            ;;
+        esac
+      done
+      """
+    try Data(script.utf8).write(to: helper)
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: helper.path)
+
+    let releaser = MockCameraDaemonReleaser(shouldRelease: true) {
+      FileManager.default.createFile(atPath: marker.path, contents: Data())
+    }
+    let runner = EngineRunner(
+      executable: helper, preferences: prefs, cameraDaemonReleaser: releaser)
+    defer { runner.shutdown() }
+
+    var statuses: [String] = []
+    var connectedArgs = ""
+    for try await event in runner.events(for: EngineRequest(operation: "connect"), demo: false) {
+      if event.type == "status", let msg = event.message { statuses.append(msg) }
+      if event.type == "connected" { connectedArgs = event.deviceName ?? "" }
+      XCTAssertNotEqual(event.type, "error")
+    }
+    XCTAssertEqual(releaser.callCount, 1)
+    XCTAssertTrue(statuses.contains(L10n.text("检测到系统相机服务占用 USB，正在免密释放接口…")))
+    XCTAssertEqual(connectedArgs, "--serve")
+    let sessionID = try XCTUnwrap(runner.sessionIdentifier)
+
+    var listed = false
+    for try await event in runner.events(
+      for: EngineRequest(operation: "list", deviceKey: "k1", storageID: 1), demo: false)
+    {
+      if event.type == "listed" { listed = true }
+    }
+    XCTAssertTrue(listed)
+    XCTAssertEqual(runner.sessionIdentifier, sessionID)
+    XCTAssertEqual(releaser.callCount, 1)
+  }
+
+  func testPasswordlessCameraReleaseRespectsIOSGuardAndPreferenceAndAbsence() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+
+    let invocations = directory.appendingPathComponent("invocations")
+    let helper = directory.appendingPathComponent("always-busy-helper")
+    let script = """
+      #!/bin/sh
+      echo x >> "\(invocations.path)"
+      read request
+      printf '%s\\n' '{"type":"error","state":"usb_busy","message":"USB busy"}'
+      exit 1
+      """
+    try Data(script.utf8).write(to: helper)
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: helper.path)
+
+    // 1. Active iOS session guard blocks releasing ptpcamerad.
+    let suiteA = "ferry.test.guard.\(UUID().uuidString)"
+    let prefsA = try XCTUnwrap(UserDefaults(suiteName: suiteA))
+    defer { prefsA.removePersistentDomain(forName: suiteA) }
+    prefsA.set(false, forKey: EngineRunner.usbCapturePreferenceKey)
+    prefsA.set(true, forKey: EngineRunner.passwordlessCameraReleasePreferenceKey)
+    let releaserA = MockCameraDaemonReleaser(shouldRelease: true)
+    let runnerA = EngineRunner(
+      executable: helper, preferences: prefsA, cameraDaemonReleaser: releaserA,
+      canReleaseCameraDaemon: { false })
+    defer { runnerA.shutdown() }
+    var statesA: [String] = []
+    for try await event in runnerA.events(for: EngineRequest(operation: "connect"), demo: false) {
+      if event.type == "error", let state = event.state { statesA.append(state) }
+    }
+    XCTAssertEqual(statesA, ["usb_busy"])
+    XCTAssertEqual(releaserA.callCount, 0)
+
+    // 2. User preference off blocks releasing ptpcamerad.
+    let suiteB = "ferry.test.prefoff.\(UUID().uuidString)"
+    let prefsB = try XCTUnwrap(UserDefaults(suiteName: suiteB))
+    defer { prefsB.removePersistentDomain(forName: suiteB) }
+    prefsB.set(false, forKey: EngineRunner.usbCapturePreferenceKey)
+    prefsB.set(false, forKey: EngineRunner.passwordlessCameraReleasePreferenceKey)
+    let releaserB = MockCameraDaemonReleaser(shouldRelease: true)
+    let runnerB = EngineRunner(
+      executable: helper, preferences: prefsB, cameraDaemonReleaser: releaserB)
+    defer { runnerB.shutdown() }
+    var statesB: [String] = []
+    for try await event in runnerB.events(for: EngineRequest(operation: "connect"), demo: false) {
+      if event.type == "error", let state = event.state { statesB.append(state) }
+    }
+    XCTAssertEqual(statesB, ["usb_busy"])
+    XCTAssertEqual(releaserB.callCount, 0)
+
+    // 3. When no ptpcamerad exists (e.g. another app holds USB), do not emit misleading status or loop.
+    try? FileManager.default.removeItem(at: invocations)
+    let suiteC = "ferry.test.absent.\(UUID().uuidString)"
+    let prefsC = try XCTUnwrap(UserDefaults(suiteName: suiteC))
+    defer { prefsC.removePersistentDomain(forName: suiteC) }
+    prefsC.set(false, forKey: EngineRunner.usbCapturePreferenceKey)
+    prefsC.set(true, forKey: EngineRunner.passwordlessCameraReleasePreferenceKey)
+    let releaserC = MockCameraDaemonReleaser(shouldRelease: false)
+    let runnerC = EngineRunner(
+      executable: helper, preferences: prefsC, cameraDaemonReleaser: releaserC)
+    defer { runnerC.shutdown() }
+    var statusesC: [String] = []
+    var statesC: [String] = []
+    for try await event in runnerC.events(for: EngineRequest(operation: "connect"), demo: false) {
+      if event.type == "status", let msg = event.message { statusesC.append(msg) }
+      if event.type == "error", let state = event.state { statesC.append(state) }
+    }
+    XCTAssertEqual(statesC, ["usb_busy"])
+    XCTAssertEqual(releaserC.callCount, 1)
+    XCTAssertTrue(statusesC.isEmpty)
+    let lines = try String(contentsOf: invocations, encoding: .utf8).split(separator: "\n")
+    XCTAssertEqual(lines.count, 1)
+  }
+}
+
+private final class MockCameraDaemonReleaser: CameraDaemonReleasing, @unchecked Sendable {
+  private let lock = NSLock()
+  private var _callCount = 0
+  private let shouldRelease: Bool
+  private let onRelease: (@Sendable () -> Void)?
+
+  init(shouldRelease: Bool, onRelease: (@Sendable () -> Void)? = nil) {
+    self.shouldRelease = shouldRelease
+    self.onRelease = onRelease
+  }
+
+  var callCount: Int {
+    lock.lock()
+    defer { lock.unlock() }
+    return _callCount
+  }
+
+  @discardableResult
+  func releaseCameraDaemon() -> Bool {
+    lock.lock()
+    _callCount += 1
+    lock.unlock()
+    if shouldRelease {
+      onRelease?()
+    }
+    return shouldRelease
+  }
 }

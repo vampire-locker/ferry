@@ -1,6 +1,7 @@
 import AppKit
 import FerryCore
 import Foundation
+import SwiftUI
 import XCTest
 
 @testable import FerryApp
@@ -12,6 +13,7 @@ private final class MediaTestEngine: EngineRunning, @unchecked Sendable {
   @ThreadSafeTestValue var pending: AsyncThrowingStream<EngineEvent, Error>.Continuation? = nil
   @ThreadSafeTestValue var pendingRequest: EngineRequest? = nil
   @ThreadSafeTestValue var failThumbnails = false
+  @ThreadSafeTestValue var includeCompanionOnPreview = false
   @ThreadSafeTestValue var cancelCount = 0
   @ThreadSafeTestValue var active = 0
   @ThreadSafeTestValue var maximumActive = 0
@@ -69,11 +71,16 @@ private final class MediaTestEngine: EngineRunning, @unchecked Sendable {
           continuation.finish(throwing: error)
           return
         }
-        continuation.yield(
-          event([
-            "type": req.operation == "preview" ? "completed" : "thumbnail",
-            "objectID": id, "output": file.path, "state": "completed",
-          ]))
+        var payload: [String: Any] = [
+          "type": req.operation == "preview" ? "completed" : "thumbnail",
+          "objectID": id, "output": file.path, "state": "completed",
+        ]
+        if req.operation == "preview" && includeCompanionOnPreview {
+          let comp = URL(fileURLWithPath: req.destination).appendingPathComponent("\(id).mov")
+          try? Data("mov".utf8).write(to: comp)
+          payload["companionOutput"] = comp.path
+        }
+        continuation.yield(event(payload))
       }
       if req.operation == "thumbnails" { continuation.yield(event(["type": "completed"])) }
     default: break
@@ -289,5 +296,100 @@ final class MediaPreviewTests: XCTestCase {
     model.busy = true
     model.setViewMode(.list)
     XCTAssertEqual(model.viewMode, .preview)
+  }
+
+  func testPreviewModalRendersCleanlyInLightAndDark() async throws {
+    let engine = MediaTestEngine()
+    engine.includeCompanionOnPreview = true
+    let media = MediaController(runner: engine)
+    defer { media.shutdown() }
+    media.resume(deviceKey: "test", demo: true, showHiddenFiles: false)
+    let photo = try entry(1, "IMG_0012.HEIC")
+    media.openPreview(photo)
+    try await waitUntil { media.previewURL != nil && media.previewCompanionURL != nil }
+
+    _ = NSApplication.shared
+    let snapshotDir = ProcessInfo.processInfo.environment["FERRY_PREVIEW_SNAPSHOTS"]
+    for appearanceName in [NSAppearance.Name.aqua, .darkAqua] {
+      let appearance = NSAppearance(named: appearanceName)
+      let prev = NSApp.appearance
+      NSApp.appearance = appearance
+      defer { NSApp.appearance = prev }
+      let window = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 880, height: 640),
+        styleMask: [.titled, .closable, .resizable],
+        backing: .buffered, defer: false)
+      window.isReleasedWhenClosed = false
+      window.appearance = appearance
+      let host = NSHostingView(
+        rootView: MediaPreviewView(media: media, entry: photo)
+          .environment(\.locale, L10n.locale)
+          .tint(ferryAccent))
+      window.contentView = host
+      defer {
+        window.contentView = nil
+        window.close()
+      }
+      host.layoutSubtreeIfNeeded()
+      XCTAssertGreaterThan(host.bounds.width, 600)
+      XCTAssertGreaterThan(host.bounds.height, 450)
+      if let snapshotDir {
+        let dir = URL(fileURLWithPath: snapshotDir, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        host.cacheDisplay(in: host.bounds, to: bitmap)
+        let suffix = appearanceName == .darkAqua ? "dark" : "light"
+        try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(
+          to: dir.appendingPathComponent("preview-\(suffix).png"))
+      }
+    }
+  }
+
+  func testZoomPanContainerClampsScaleAnchorsCursorAndResetsCleanly() {
+    let hosted = NSView()
+    let container = ZoomPanContainerNSView(hostedView: hosted)
+    container.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
+    container.contentAspectSize = CGSize(width: 400, height: 300)
+    container.layout()
+
+    XCTAssertEqual(container.zoomScale, 1.0, accuracy: 0.001)
+    XCTAssertEqual(container.panOffset, .zero)
+    XCTAssertEqual(hosted.frame.width, 800, accuracy: 0.5)
+    XCTAssertEqual(hosted.frame.height, 600, accuracy: 0.5)
+
+    // Zoom in anchored off-center shifts panOffset toward cursor and clamps within bounds
+    var reportedScale: CGFloat = 1.0
+    container.onScaleChange = { reportedScale = $0 }
+    container.setZoom(2.0, anchorInView: CGPoint(x: 600, y: 450))
+    XCTAssertEqual(container.zoomScale, 2.0, accuracy: 0.001)
+    XCTAssertEqual(reportedScale, 2.0, accuracy: 0.001)
+    XCTAssertEqual(hosted.frame.width, 1600, accuracy: 0.5)
+    XCTAssertLessThan(container.panOffset.x, 0)
+    XCTAssertLessThan(container.panOffset.y, 0)
+
+    // Zoom clamping at max (8x) and min (0.5x)
+    container.setZoom(20.0)
+    XCTAssertEqual(container.zoomScale, PreviewZoomState.maxScale, accuracy: 0.001)
+    container.setZoom(0.1)
+    XCTAssertEqual(container.zoomScale, PreviewZoomState.minScale, accuracy: 0.001)
+    XCTAssertEqual(container.panOffset, .zero, "Zoom <= 1.0 must re-center pan offset")
+
+    // Command steps & reset
+    container.resetZoom()
+    XCTAssertEqual(container.zoomScale, 1.0, accuracy: 0.001)
+    container.applyCommand(.zoomIn)
+    XCTAssertGreaterThan(container.zoomScale, 1.2)
+    container.applyCommand(.reset)
+    XCTAssertEqual(container.zoomScale, 1.0, accuracy: 0.001)
+
+    // PreviewZoomState display formatting & bounds
+    let state = PreviewZoomState()
+    XCTAssertEqual(state.zoomPercentText, "100%")
+    XCTAssertTrue(state.isDefaultZoom)
+    state.syncScale(2.5)
+    XCTAssertEqual(state.zoomPercentText, "250%")
+    XCTAssertFalse(state.isDefaultZoom)
+    state.syncScale(99)
+    XCTAssertEqual(state.scale, PreviewZoomState.maxScale, accuracy: 0.001)
   }
 }

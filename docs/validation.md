@@ -1,10 +1,54 @@
 # 验证状态
 
-更新日期：2026-11-12。当前为 0.0.2 本地预览版，最低部署目标为 macOS 14。已有开发验证环境为 macOS 26.2 / Apple Silicon、Swift 6.2.3、Go 1.26.4、libusb 1.0.29。
+更新日期：2026-12-29。当前为 0.1.0 本地预览版，最低部署目标为 macOS 14。已有开发验证环境为 macOS 26.2 / Apple Silicon、Swift 6.2.3、Go 1.26.4、libusb 1.0.29。
 
 本文汇总已有验证结果与边界。模拟设备、原生界面和真机检查分别记录，不能相互替代，也不代表所有 Android 手机均兼容。真机下载结论包含用户实际使用后的内容核对确认。
 
 ## 自动化验证
+
+2026-12-29 完成 Android MTP 大目录（4.5 万级文件）全链路读取与界面渲染性能优化：
+- **底层 USB 与 Go 解码优化**：vendored `go-mtpfs/mtp` `bulkRead` 读缓冲由 32 KiB 提升至 256 KiB（对齐 USB 512/1024 字节包并保持短包/ZLP 终止语义，见 `engine/vendor/README.ferry.md`）；`directory/properties.go` 重写为零反射小端字节切片解码（ASCII 栈快速路径 + UTF-16LE 慢路径），显著降低 4.5 万+ 属性条目的堆分配与 GC 开销；`ferry-engine` stdout 使用 256 KiB 缓冲并逐事件 flush，普通免密 `--serve` 模式同步将阶段耗时日志镜像到 `diagnostic`（系统统一日志）。
+- **两阶段渐进式目录加载协议（`includeModified` + `info` / `dates` / `sizes`）**：针对实测小米 14 `DCIM/Camera`（45,071 项）中 Android FUSE `stat()` 导致 `0xdc09`（冷缓存可达 38 s、热缓存约 1.9 s）与 `0xdc04` 耗时较高的问题，同步扩展 Swift `Models.swift` 与 Go `types.go`；Android MTP 非根目录首屏仅发起 3 次内存属性读取（`0xdc0b`/`0xdc07`/`0xdc02`）即刻展示全部文件；随后在常驻串行会话上自动依次执行三步补齐：先经 `info` / `inspected` 批量查询首屏可见前 32 项（~50 ms 同时显示真实大小与修改日期，≤ 32 项小目录直接一步完成），再后台自动补齐全部 `dates`（解锁年份/月份筛选，局部未完成前抑制局部年份选项）及全部 `sizes`（复用预热后的手机缓存自动填满所有文件大小与分类总容量），点击大小或修改日期表头排序时复用在途请求，并与下载队列和媒体预览严格串行协调。
+- **Mac 侧排序、日期索引与原生 `NSTableView` 列表重构**：`DirectoryOrdering` 新增基于 `utf8.withContiguousStorageIfAvailable` 的零写时复制纯 UTF-8 ASCII 自然比较快路径（保持与 `localizedStandardCompare` 完全一致的排序语义）；`RemoteEntry` 扩展名识别改用纯 UTF-8 切片消除 9 万+ 次 `NSString` 桥接；`DirectoryYearIndex` 在系统时区下使用 POSIX `localtime_r`；`AppModel` 在目录首次读取和常用目录跳转的同一后台任务中一次性完成排序、索引与首屏筛选并同步应用，移除空搜索词 60 ms 人工延迟；修复 `clearFileFilters` 经由 `RunLoop.main.perform(inModes: [.default])` 未显式 `CFRunLoopWakeUp` 导致偶发卡在“正在筛选…”的问题（按钮直达非延迟路径且命中缓存同步返回、菜单延迟路径显式调用 `CFRunLoopWakeUp`，并避免 `query` 空值重复触发筛选）；新增原生 AppKit `FileListTableView`（固定 36 pt 行高、`visibleEntriesRevision` O(1) `reloadData()`、`FerryFileTableRowView` 原生绘制单色 Zinc 选中态）替换 SwiftUI `Table`，彻底消除 4.5 万行筛选/清除筛选伴随千级勾选时的主线程转圈卡顿与 `NSTableView delegate` 重入警告；`EngineRunner` 管道读缓冲提升至 256 KiB 并复用 `JSONDecoder`。
+- **模拟验证范围**：Go 新增 `TestProgressiveBrowseSkipsSizeAndModifiedForFiftyThousandObjects` 与 `TestOnDemandDatesUseOneRequestForFiftyThousandObjects`（5 万对象 3 次/1 次属性请求核验）；Swift 新增 `DirectoryMetadata`/`DirectoryDates` 校验合并、`includeModified`/`dated` 协议编解码、自然排序与 `localizedStandardCompare` 等价性、45,071 项端到端流水线性能基准，以及 `DirectoryNavigationTests` 40 项大目录三步自动补齐（首屏 `info` → 全量 `dates` → 全量 `sizes`）、≤ 32 项小目录一步完成与 45,068 项离散勾选后“清除筛选”回归测试；`scripts/smoke.py` 新增演示引擎 `includeModified=false` + `info` + `dates` 端到端断言。
+- **真机实测记录（2026-12-29）**：已在用户真机 **Xiaomi 14**（`/内部存储设备/DCIM/Camera`，45,071 项）验证：首屏秒开目录列表、首屏可见项显示真实大小与修改日期、后台自动补齐全部修改日期与全部文件大小及分类总容量（`图片 42,969 · 248.8 GB`、`视频 2,095 · 183.3 GB`）、按修改年月筛选并批量勾选 1,054 项后点击「清除筛选」丝滑完成不卡顿；亦在 **iPhone + Xiaomi 14** 双机场景验证实况照片导出、结构化传输报告及侧栏切换设备即刻生效。转换后的 Android 动态 JPG 拖入 macOS「照片」App 验证、4 GB+ 大视频/多品牌 Android 矩阵、exFAT 外接盘大批量恢复以及正式签名/Apple 公证流程仍待后续人工验收。
+
+2026-12-29 新增两项离线本地工具（「格式兼容转换」与「空文件夹与残留清理」）及预览交互升级（单色分段控件、滚轮/双指无极缩放平移、点击外部关闭灯箱）：
+- **格式兼容转换（`FormatConvertTool`）**：支持将 HEIC / HEIF / WebP / AVIF / PNG / TIFF / BMP 离线转换为 95% 质量通用 JPG（`ConvertedJPG/`）或无损像素 PNG（`ConvertedPNG/`），避免 PNG → PNG 冗余转换；使用 macOS 原生 ImageIO 保留 EXIF/色彩配置及源文件创建与修改日期，采用不覆盖自动编号提交，原文件完全不动，自动跳过自身输出目录、隐藏文件、符号链接、硬链接与照片资料库。
+- **空文件夹与残留清理（`FolderCleanupTool`）**：自底向上只读扫描空目录（含嵌套空目录）、系统残留（`.DS_Store` / `Thumbs.db` / `ehthumbs*.db` / `desktop.ini` / `._*`）与默认关闭的非隐藏 0 字节普通文件（保护 `.gitkeep` 等隐藏占位文件）；控制器默认不勾选任何项目，二次确认后仅移入系统废纸篓（绝不永久删除），按先文件后目录、深层到浅层顺序并在 `NSFileCoordinator` 锁内逐个重新核验目录为空（出现新文件或子项未勾选时安全跳过），根目录替换立即中止，始终跳过隐藏目录、`.git`、应用包、照片资料库与符号链接。
+- **模拟验证范围**：新增 `FormatConvertAndCleanupTests`（5 项核心测试）与 `FormatConvertAndCleanupToolTests`（2 项控制器与浅/深色渲染测试），同步更新 `LocalToolsNavigationTests`（覆盖 7 个工具互斥与后台保留）；全部使用合成 HEIC/PNG/TIFF 及隔离模拟废纸篓，未写入真实系统废纸篓或触碰用户照片。
+
+2026-12-29 完成本地工具三项核心增强（实况照片成对防拆散、微信/应用 13 位毫秒时间戳识别、重复图片/视频整理与快捷目录复用）：
+- **归档与重命名实况照片防拆散**：`LocalMediaArchive` 新增 `protectLivePhotos`（默认开启）与 `MediaArchiveCompanion`，通过 `MakerApple["17"]`、QuickTime `com.apple.quicktime.content.identifier` 与短视频时长识别同目录实况照片对；重命名时伴生 `.MOV` 跟随主图使用同一 `IMG_yyyyMMdd_HHmmss.MOV` 名称并同步两种文件日期，归档时即便关闭“视频”也随主图同月移动，冲突时 `keepBoth` 同步 `(N)` 编号、`skip` 整对跳过，避免拆散实况对。
+- **微信 / 应用 13 位毫秒时间戳解析**：`PhotoDateRepair.dateFromFilename` 新增可选 `allowUnixTimestamp`（默认开启，2005–2040 有效毫秒窗口，整秒截断保证重扫幂等，冲突/越界拒绝），同步接入日期修复、年月归档与按拍摄时间重命名，预览清晰标注“文件名时间戳”。
+- **重复图片/视频整理与快捷衔接**：`DuplicatePhotos` 支持图片与视频分别开关（大文件 ≥ 2 MiB 先做 64 KiB 首尾预筛，最终分组与移入废纸篓前仍严格核验完整 SHA-256）、`AVAssetImageGenerator` 视频缩略图与 `DuplicateKeepStrategy` 智能保留策略（规整文件名 / 较浅目录 / 最早创建）；前端新增只读预览弹窗、在访达中显示/打开、各工具拖入区快捷复用上次下载/最近文件夹及下载完成后「本地整理」跳转。
+- **模拟验证范围**：新增 `LocalToolsEnhancementsTests`（5 项核心测试）及 `DuplicatePhotosToolTests` 控制器/快捷目录测试，全部使用合成临时媒体与模拟废纸篓，覆盖实况重命名同步 `(1)` 编号与重扫幂等、仅勾选图片归档时联动伴生 `.MOV`、冲突跳过保对、不匹配 `AssetIdentifier` 防误配、微信/QQ 13 位时间戳解析与整秒幂等、大文件同首尾不同中间字节不被误判、视频缩略图、三种智能保留策略及最近下载/整理目录快捷复用。
+
+2026-12-28 完成实况照片联动导出、动态照片应用内预览与本地「动态照片处理」工具：
+- **iOS 实况照片配对与联动导出**：同步 `RemoteEntry.isLivePhoto` 与 `EngineEvent.companionOutput`（Swift `Models.swift` 与 Go `types.go` 对齐）；`AppleMediaLivePhotoMatcher` 通过 `sidecarFiles`、`groupUUID` 与同名时间戳自动将 `.HEIC` 与伴生 `.MOV` 配对折叠并展示「实况」徽标；开启设置（默认开启）时，导出与年月归档自动将伴生 `.MOV` 成对写入同一目录并同步编号/替换/跳过/时间戳与 SHA-256 报告。
+- **Android 动态照片解析、预览与本地转换工具**：新增 `MotionPhotoDetector`、`MotionPhotoConverter`、`MotionPhotoTool`、`MotionPhotoToolController` 与 `MotionPhotoToolView`；支持 Google Motion Photo V2（含 Ultra HDR GainMap 偏移）、MicroVideo V1、Samsung `MotionPhoto_Data`/`SEFT` 及完整 ISO BMFF 盒链校验；空格预览支持 iPhone `PHLivePhotoView` 实况播放与 Android 动态 JPG 内嵌视频动态/静态切换；本地工具第 5 入口支持只读扫描、单条动态预览、无损提取 `.mp4` 及转换为带 `MakerApple["17"]` + `com.apple.quicktime.content.identifier` + `still-image-time` 轨道的 Apple Live Photo 文件对，原文件保持不变。
+- **模拟验证范围**：新增核心与应用层合成测试覆盖 iOS `sidecarFiles`/`groupUUID`/同名实况配对、伴生 `.MOV` 同目录归档与编号同步、关闭开关仅导静态图、预览 `companionOutput`；覆盖 Android Motion Photo V2 / MicroVideo V1 / Samsung 标记检测、普通静态 JPG 零误报、无损 MP4 提取字节比对、Apple Live Photo 转换后 ImageIO `MakerApple["17"]` 与 AVFoundation `content.identifier` / `still-image-time` 元数据核验、本地工具原文件零改动与 iOS 已成对实况计数、五工具互斥与浅/深色渲染。
+- **真机与待验收记录**：
+  - 已在真机 **Xiaomi 14** 上验证 Android 免密首次连接、拔线重插及重启应用后自动恢复 `SessionAlreadyOpened` 残留会话通过；
+  - 已在真机 **iPhone** 上验证原生 `ImageCaptureCore` 零密码直连、实况照片识别与「实况」徽标、缩略图网格浏览及单张实况导出连通；
+  - 转换后的 Android 动态 JPG 拖入 macOS「照片」App 验证实况播放、大批真机 4 GB+ 视频/多品牌 Android 矩阵、exFAT 外接盘大批量恢复以及正式签名/Apple 公证流程仍待人工验收。
+
+2026-12-28 完成 Android USB 免密优先连接优化：
+- **普通优先 + 免密释放 + 残留会话恢复 + 管理员兜底**：`ferry-engine` 对 `usb.ERROR_ACCESS` / `usb.ERROR_BUSY` 显式输出 `state=usb_busy`；`EngineRunner` 改为始终先尝试非提权普通 `--serve` 连接，仅在返回 `usb_busy` 且开启“优先免密释放系统相机占用（Android）”且无活动 iOS `ImageCaptureCore` 会话时，经由 `DarwinCameraDaemonReleaser`（纯 Darwin `libproc`，严格限定 `pbi_uid == getuid()` 且进程名为 `ptpcamerad`）释放占用并快速重试普通连接，复用该非提权会话；vendored MTP 在独占申请 USB 接口（`d.claimed`）后收到完整 `SessionAlreadyOpened` 响应时执行一次 `CloseSession` + `OpenSession` 恢复（覆盖 `ptpcamerad` 释放前已打开会话的场景）；若本机无当前用户 `ptpcamerad` 或重试后仍占用，才按设置退回 `--authorize` / `--usb-capture` 兜底。
+- **模拟验证范围**：自动化测试全程注入模拟 `CameraDaemonReleasing` 与合成 shell helper，不触碰宿主机真实 `ptpcamerad` 或真实 USB 设备；覆盖普通直连零释放零提权、`usb_busy` 免密释放后重试并跨请求复用同一非提权会话、无 `ptpcamerad` 时跳过误报直接兜底、iOS 活动会话守卫拦截、偏好开关关闭拦截，以及 vendored MTP 已独占接口下 `SessionAlreadyOpened` 有限单次恢复。
+- **待真机人工验收**：首次真机 Xiaomi 14 实测已确认免密首次连接成功，同时暴露出拔线重插后 `ptpcamerad` 遗留 `SessionAlreadyOpened` 问题；上述修复尚待真机拔插与重启复测验收。
+
+2026-12-28 完成第二阶段 iOS（iPhone / iPad）原生 `ImageCaptureCore` 只读相册导出及双平台路由：
+- **设备隔离与多源路由**：在 `USBInterfaceDescriptor` / `USBDeviceMonitor` 中显式排除 Apple USB VID（`0x05AC`），防止 Android MTP 捕获逻辑干扰 iPhone；新增 `LiveAppleMediaMonitor`（`ICDeviceBrowser` 仅监听本机 USB `0x05AC` 相机设备，被动发现不提前开会话）、`CompositeDeviceMonitor`、`CompositeEngineRunner` 与 `HybridDeviceSource`，保证 Android 与 iOS 同时接入时不冲突且始终维持单一活动会话。
+- **原生只读会话与完整导出能力**：新增 `AppleMediaEngineRunner` 与 `AppleMediaTransferSession`，严格只读（`deleteAfterSuccessfulDownload = false`，无任何删除调用）；支持锁定/未信任等待、目录加载进度、缩略图按需读取、空格完整预览、协作式文件边界下载、直接/批次/年月归档（复用既有 EXIF 边界解析与视频拍摄元数据读取，兼容已有年份/月份目录）、EXIF 创建日期写入、64 MiB 空间预检、前置跳过/保留两者/跳过/目标变化重询原子替换、APFS 原子提交与 exFAT 校验复制、取消后同会话 `resumeToken` 继续以及 SHA-256 传输报告。
+- **模拟验证范围**：新增 `AppleMediaTests`（6 项核心测试）与 `AppleMediaAppTests`（1 项应用层集成与浅/深色渲染测试），覆盖 Apple `0x05AC` 隔离、Android+iOS 复合监测与单会话切换、合成 JPEG（含 EXIF `DateTimeOriginal`）连接/列表/缩略图/预览/年月归档/已有年月目录不重复嵌套/EXIF 创建日期与修改日期保留、早跳过零读取、保留两者编号、替换前目标变化重询、目录不可替换、取消与继续不重复读取以及实时切语言更新“照片图库”名称。
+- **待真机人工验收**：本次测试全部基于合成媒体与模拟会话，未连接真实物理 iPhone / iPad；真实 iPhone 锁屏解锁与“信任此电脑”交互、iCloud 优化存储边界、Live Photo / ProRAW / 4K 视频大文件真机传输及 Android 与 iPhone 同时插拔实测仍待人工验收。
+
+2026-12-28 完成第一阶段架构、界面交互与工程化重构回归：
+- **架构与代码拆分**：将 `AppModel` 拆分为核心协调层与 `AppModel+Connection` / `AppModel+Navigation` / `AppModel+Filtering` / `AppModel+Downloads`，解耦 `AppPreferencesStore`、`DirectoryCacheStore`、`DirectoryFilterCache` 与 `FrequentDirectoriesCoordinator`；在 `FerryCore` 新增 `ReadOnlyDeviceSource` / `DeviceCapabilities` / `DeviceDescriptor` 多设备源预留接口、`DirectoryCategoryBreakdown` 单次遍历分类统计与 `AppDiagnostics` 脱敏诊断摘要。
+- **界面与运行时热切换**：引入 `FerryTheme` 单色 Zinc 语义令牌（严格继承 `NSApp.appearance`，品牌青绿仅保留于应用徽标、状态圆点与小舟进度条）、无边框透明标题栏壳层（`.windowStyle(.hiddenTitleBar)` + 顶部透明拖拽区）、`⌘\` 可折叠悬停预览侧边栏、主窗口内嵌设置页（含实时外观预览舞台、`⌘,` 快捷跳转、三列语言选择与「关于与诊断」一键复制脱敏摘要）、浏览页目录分类占比条与快捷筛选胶囊、自定义高对比单色按钮/开关/复选框，以及四个本地工具统一 `FolderDropHeroView` / `SelectedFolderCard` 拖入文件夹即只读扫描预览；实现 Swift `L10n` 与 Go `ferry-engine`（通过可选 `EngineRequest.language` 字段）在空闲时无断连热切换中英文、活动任务期间自动锁定防混用，并同步刷新原生下拉菜单与旧语言报错状态。
+- **工程化与发布校验**：新增 `scripts/check_localization.py`（已接入 `./scripts/test.sh`，校验 Swift 643 项、Go 125 项键与占位符及 `InfoPlist.strings` 一致性）与 `scripts/check_release.py`（版本一致性、二进制构建机绝对路径泄漏扫描、`.app` 签名/libusb rpath/`SHA256SUMS`/包内 helper 烟雾验证）；升级 `scripts/build-app.sh` 支持运行中防误覆盖保护、仓外默认 Swift release 构建目录、编译器路径映射与条件正式签名/Apple 公证，更新 CI 为只读构建 + 最小权限 `draft` 发布作业，补齐 `README.en.md`、`CHANGELOG.md`、`SECURITY.md` 与 `CONTRIBUTING.md`。
+- **实测结果**：已完成浅/深色全页面离屏截图自检并运行完整 `./scripts/test.sh` 全量回归（Swift 293 项测试中 1 项真机默认跳过、0 失败；Go `-race`/`vet`、vendored MTP 与 `scripts/smoke.py` 含 `--serve` 语言热切换通过）；独立临时目录执行 `./scripts/build-app.sh` 生产构建、构建路径泄漏检查、严格 ad-hoc 签名校验与包内 helper 烟雾测试通过并已清理临时构建目录。未初始化真实 USB、未修改 `dist/Ferry.app`、未触碰用户硬盘照片；真实前台交互、真机 Android / iOS 实测以及正式签名/Apple 公证流程仍待人工验收。
 
 2026-12-02 浏览页底部保存位置改为显示完整目录路径，不再只用最后一级名称；过长时按宽度换行，不截断。
 

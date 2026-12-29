@@ -119,6 +119,10 @@ func (m *MTP) List(ctx context.Context, storage, parent uint32) ([]transfer.Entr
 }
 
 func (m *MTP) ListForBrowse(ctx context.Context, storage, parent uint32, includeSizes bool) ([]transfer.Entry, error) {
+	return m.ListForBrowseOptions(ctx, storage, parent, includeSizes, true)
+}
+
+func (m *MTP) ListForBrowseOptions(ctx context.Context, storage, parent uint32, includeSizes, includeModified bool) ([]transfer.Entry, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -128,7 +132,7 @@ func (m *MTP) ListForBrowse(ctx context.Context, storage, parent uint32, include
 	previousTimeout := m.dev.Timeout
 	m.dev.Timeout = 120000
 	defer func() { m.dev.Timeout = previousTimeout }()
-	entries, err := directory.ReadForBrowse(ctx, m.dev, m.bulkSupported, storage, parent, m.Status, includeSizes, func() ([]transfer.Entry, error) {
+	entries, err := directory.ReadForBrowseWithOptions(ctx, m.dev, m.bulkSupported, storage, parent, m.Status, includeSizes, includeModified, func() ([]transfer.Entry, error) {
 		var handles mtp.Uint32Array
 		if err := m.dev.GetObjectHandles(storage, mtp.GOH_ALL_FORMATS, parent, &handles); err != nil {
 			return nil, err
@@ -183,6 +187,33 @@ func (m *MTP) Sizes(ctx context.Context, storage, parent uint32) ([]transfer.Obj
 		sizes = append(sizes, transfer.ObjectSize{ID: entry.ID, Size: entry.Size})
 	}
 	return sizes, nil
+}
+
+func (m *MTP) Dates(ctx context.Context, storage, parent uint32) ([]transfer.ObjectDate, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if m.bulkSupported && parent != 0 && parent != mtp.GOH_ROOT_PARENT {
+		previousTimeout := m.dev.Timeout
+		m.dev.Timeout = 120000
+		defer func() { m.dev.Timeout = previousTimeout }()
+		dates, err := directory.Dates(ctx, m.dev, parent)
+		if err == nil {
+			return dates, nil
+		}
+		if !errors.Is(err, directory.ErrUnsupported) {
+			return nil, err
+		}
+	}
+	entries, err := m.List(ctx, storage, parent)
+	if err != nil {
+		return nil, err
+	}
+	dates := make([]transfer.ObjectDate, 0, len(entries))
+	for _, entry := range entries {
+		dates = append(dates, transfer.ObjectDate{ID: entry.ID, Modified: entry.Modified})
+	}
+	return dates, nil
 }
 
 func (m *MTP) Info(ctx context.Context, id uint32) (transfer.Entry, error) {
@@ -276,6 +307,9 @@ func connectionError(err error) error {
 	var authorization *mtp.DriverAuthorizationError
 	if errors.As(err, &authorization) {
 		return fmt.Errorf(i18n.Text("macOS 未允许临时接管 USB 设备，请在系统授权提示中允许访问后手动重新连接：%w"), err)
+	}
+	if err.Error() == "no MTP devices found" {
+		return errors.New(i18n.Text("未找到支持 MTP 的手机"))
 	}
 	var code usb.Error
 	if !errors.As(err, &code) {

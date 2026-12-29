@@ -1,135 +1,188 @@
-# 渡舟 Ferry
+<p align="center">
+  <img src="docs/images/icon.png" width="80" height="80" alt="渡舟 Ferry 图标">
+</p>
 
-把 Android 文件只读拷到 Mac。也可以不连手机，整理 Mac 上已有的图片和视频。
+<h1 align="center">渡舟 Ferry</h1>
 
-手机端无需安装 App，也无需开启 USB 调试。界面支持简体中文与英文、浅色与深色，界面上的话是“让文件，轻松靠岸”。界面使用 SwiftUI，USB/MTP 在独立进程中运行。
+<p align="center">
+  面向 macOS 的本地优先只读手机导出与本机相册整理工具 —— 让文件，轻松靠岸。
+</p>
 
-> **当前为 0.0.2 本地预览版**，面向 macOS 14+。应用为本地签名，没有 Developer ID，也没有 Apple 公证。设备兼容性与测试范围见[验证状态](docs/validation.md)。
+<p align="center">
+  <a href="https://github.com/vampire-locker/ferry/releases"><img src="https://img.shields.io/github/v/release/vampire-locker/ferry?display_name=tag&style=flat-square&color=10b981" alt="Release"></a>
+  <a href="https://github.com/vampire-locker/ferry/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/vampire-locker/ferry/ci.yml?branch=main&label=CI&style=flat-square" alt="CI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-555555?style=flat-square" alt="MIT License"></a>
+  <img src="https://img.shields.io/badge/platform-macOS%2014%2B-3b82f6?style=flat-square" alt="macOS 14+">
+</p>
 
-[想做什么](#想做什么) · [快速开始](#快速开始) · [使用指南](docs/usage.md) · [常见问题](#常见问题) · [开发与贡献](#开发与贡献)
+<p align="center">
+  <strong>简体中文</strong> ·
+  <a href="README.en.md">English</a>
+</p>
 
-## 想做什么
+<p align="center">
+  <a href="docs/usage.md">使用指南</a> ·
+  <a href="docs/usb-access.md">USB 授权说明</a> ·
+  <a href="docs/architecture.md">技术架构</a> ·
+  <a href="docs/validation.md">验证状态</a> ·
+  <a href="CHANGELOG.md">更新日志</a> ·
+  <a href="SECURITY.md">安全说明</a>
+</p>
 
-| 想做的事 | 入口 |
+渡舟将 **Android 文件导出（USB MTP）**、**iPhone / iPad 相册导出（原生 `ImageCaptureCore`）** 以及 **7 款离线本机相册整理工具** 整合到一个原生 macOS 桌面应用中：**手机端无需安装 App，Android 无需开启 USB 调试，全流程手机端严格只读**，不上传、不修改、不删除手机原文件，纯本机运行、零遥测。
+
+> **当前版本：`0.1.0` 本地预览版**（macOS 14+）。默认构建采用本地 ad-hoc 签名，未做 Apple Developer ID 签名与公证（支持通过环境变量配置正式签名与公证）。真机实测与验证边界详见 [验证状态](docs/validation.md)。
+
+<p align="center">
+  <img src="docs/images/zh-browser.jpg" width="900" alt="渡舟 Ferry — Android 文件浏览与批量导出">
+</p>
+
+---
+
+## 界面预览
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/images/zh-ios-live.jpg" alt="iPhone 照片图库与实况照片联动导出"><br>
+      <sub><b>iPhone 照片图库</b>：免授权直连预览网格，实况照片自动配对并联动导出伴生 <code>.MOV</code></sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/images/zh-tools.jpg" alt="7 款离线本机相册整理工具"><br>
+      <sub><b>本机整理工具</b>：日期修复、查重、年月归档、拍摄时间重命名、动态照片、格式转换与残留清理</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/images/zh-motion-tool.jpg" alt="Android 动态照片本地处理"><br>
+      <sub><b>动态照片处理</b>：扫描 Android 动态 JPG 与 iOS 实况对，转为 Mac 实况照片或无损提取 MP4</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/images/zh-settings-dark.jpg" alt="深色模式与内嵌设置页"><br>
+      <sub><b>深色模式与内嵌设置</b>：浅色 / 深色 / 跟随系统实时预览，中英双语即时切换</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
+## 核心特性
+
+- **双平台严格只读导出（Android + iPhone / iPad）**：
+  - **Android（USB MTP）**：独立 Go `ferry-engine` 隔离进程串行通信；连接时优先普通无密码直连，若被 macOS 相机服务（`ptpcamerad`）占用且无活动 iOS 会话，默认免密释放当前用户相机服务并自动恢复残留会话，无需每次输入管理员密码（一次性系统授权保留为兜底开关）。
+  - **iPhone / iPad（原生 `ImageCaptureCore`）**：解锁并轻点“信任此电脑”即可直连读取照片图库，**零管理员授权、零驱动接管**；多台设备同时接入时支持在侧栏自由切换，始终维持单一活动会话。
+- **实况照片与动态照片全链路支持**：
+  - **iPhone 实况照片（Live Photo）**：自动配对 `.HEIC` 与伴生 `.MOV`，在列表和网格中折叠显示「实况」徽标；默认连带无损导出伴生 `.MOV` 到同一目录（支持年月归档与同名编号同步，也可在浏览页或设置随时开关），空格直接调用原生 `PHLivePhotoView` 播放动态效果。
+  - **Android 动态照片（Motion Photo）**：导出时逐字节原样无损拷贝 `.JPG`（保留完整内嵌 MP4，支持小米 HyperOS、Pixel、Samsung 等格式）；应用内按空格直接播放动态片段，并支持通过本地「动态照片处理」工具转换为可拖入 macOS「照片」App 的成对实况照片或无损提取 `.mp4`。
+- **高效浏览、大目录性能与协作下载队列**：
+  - 原生 AppKit `NSTableView`（固定行高、切换页面不重建、4.5 万+ 文件筛选与清除筛选无卡顿）、Android 大目录三步渐进式加载（首屏秒开、可视行优先显示真实大小与修改日期、后台自动补齐全部日期与大小并写入缓存）、缩略图网格、单次遍历目录分类占比条、按修改年月与图片/视频筛选、常用目录「经常访问」及空格原图/视频/文档/文本无极缩放预览。
+  - 协作式文件边界下载队列：支持下载期间继续浏览和追加任务、默认直接保存或按批次新建目录、64 MiB 空间预检、APFS 原子无覆盖提交与 exFAT 校验复制、同名弹窗（保留两者 / 跳过 / 替换）、取消与断线重启后手动恢复，以及结构化传输报告（概览/原始切换、筛选搜索、一键复制 SHA-256 与访达定位）。
+- **7 款离线本机相册整理工具（无需连手机）**：
+  - 全部遵循「拖入文件夹 → 只读扫描预览 → 明确确认后执行」，自动跳过隐藏文件、符号链接、硬链接、应用包与照片资料库，互不干扰。
+- **原生 macOS 桌面体验**：
+  - 单色 Zinc 设计令牌（浅色 / 深色 / 跟随系统）、无边框透明标题栏、可折叠悬停侧边栏（`⌘\`）、内嵌设置页（`⌘,`）、运行时中英双语即时热切换（同步传输引擎提示），以及一键复制脱敏诊断摘要。
+
+---
+
+## 快速上手：你想做什么
+
+| 你想做什么 | 推荐入口 |
 | --- | --- |
-| 把手机里的文件拷到 Mac | 连接后下载。要按拍摄年月分文件夹，先在“设置 → 下载”打开对应归档 |
-| 只改硬盘上照片、视频的创建日期 | 本地工具 → 图片/视频日期修复 |
-| 把已有文件挪进 `2022/01月/` | 本地工具 → 图片/视频归档 |
-| 文件名改成 `IMG_` / `VID_`，并同步创建、修改日期 | 本地工具 → 按拍摄时间重命名 |
-| 找出字节完全相同的图片 | 本地工具 → 重复图片整理，副本移入废纸篓 |
+| 把 Android 文件或 iPhone / iPad 相册无损拷到 Mac | 连接手机后勾选下载；按拍摄年月分类可在「设置 → 浏览与下载」开启归档 |
+| 导出 iPhone 实况照片并保留动态效果 | 保持「实况照片同时导出动态视频（.MOV）」勾选，将导出的同名文件一起拖入 Mac「照片」App |
+| 让导出的 Android 动态 JPG 能在 Mac「照片」App 播实况 | **本地工具 → 动态照片处理**（转为 Mac 实况照片对，或无损提取 `.mp4`，原文件不动） |
+| 修复 Mac 文件夹里照片/视频的创建日期（可选同步修改日期） | **本地工具 → 图片/视频日期修复**（EXIF / 视频元数据优先，支持微信 13 位时间戳，保留原文件名） |
+| 把散落照片和视频整理进 `2026/01月/` | **本地工具 → 图片/视频归档**（保护实况照片成对，支持已有年份/年月目录，不重复嵌套） |
+| 按拍摄时间统一命名为 `IMG_` / `VID_` 并同步日期 | **本地工具 → 按拍摄时间重命名**（保护实况伴生 `.MOV` 同名配对，支持微信时间戳，保留 EXIF） |
+| 找出字节完全相同的重复图片和视频释放空间 | **本地工具 → 重复图片/视频整理**（完整 SHA-256 校验、只读预览、智能保留策略，副本仅移入废纸篓） |
+| 把 HEIC / WebP 批量转成 Windows / U 盘通用格式 | **本地工具 → 格式兼容转换**（转为高质量 JPG 或无损 PNG，保留 EXIF 与拍摄日期，原文件不变） |
+| 清理归档后留下的空文件夹和 `.DS_Store` 垃圾 | **本地工具 → 空文件夹与残留清理**（深层优先复核为空、默认不勾选，确认后仅移入废纸篓） |
 
-连接后可以浏览目录、搜索、按修改年月和图片/视频筛选，并从“经常访问”直达常用目录。默认不显示点号文件和文件夹。列表与缩略图可以预览图片、视频、常见文档和音频。下载保留目录结构；传输过程中可以继续追加任务，查看进度、用时和预计剩余时间。
+### 没有手机也能体验
 
-本地工具以卡片列出用途和运行状态。返回首页不会打断正在运行的任务。扫描只预览，确认后才改日期、移动或改名。
+在「设置 → 体验与测试」开启 **演示模式（示例数据）**，或从终端启动：
 
-手机端只读：
+```bash
+open dist/Ferry.app --args --demo
+```
 
-- 不上传、不删除、不重命名手机上的文件。
-- 多台手机接入时选择其中一台，始终只有一个活动会话。
-- 重复图片只把确认的副本移入系统废纸篓，不永久删除。
+演示模式使用内置合成数据体验目录浏览、筛选、预览与下载队列，不会访问真实 USB 设备。
 
-下载时的年月归档在“设置 → 下载”，默认关闭，只处理这次从手机导出的文件。图片优先 EXIF，视频优先内嵌或容器日期，再没有就用手机上的修改日期。本地“图片/视频归档”只移动文件夹里勾选的已有文件：拍摄元数据优先，其次文件名日期，再次创建日期，不用修改日期。说明见[按拍摄年月归档图片](docs/usage.md#按拍摄年月归档图片)、[按拍摄年月归档视频](docs/usage.md#按拍摄年月归档视频)和[本地图片/视频年月归档](docs/usage.md#本地图片视频年月归档)。
+---
 
-日期修复和按拍摄时间重命名都会先读拍摄元数据。没有元数据时，日期修复默认从文件名识别日期；仅有年月日时设为当天 00:00。可以关闭文件名补充，或关闭“仅恢复年月日”。日期修复默认只改创建日期，原文件名保留。重命名要求文件名中有完整的年月日时分秒，预览会标明“文件名日期”；只有年月日、时间无效或相互冲突时跳过，不补成午夜，也不用文件的创建或修改日期。见[图片/视频日期修复](docs/usage.md#本地图片日期修复)和[按拍摄时间重命名](docs/usage.md#按拍摄时间重命名)。
+## 安装与要求
 
-## 快速开始
+- **系统要求**：macOS 14.0+（优先提供 Apple Silicon 预构建包；Intel Mac 可从源码在本机架构构建）。
+- **下载预构建包**：前往 [GitHub Releases](https://github.com/vampire-locker/ferry/releases) 下载对应版本的 `Ferry-<版本>-macos-apple-silicon-local.zip`、配套 `libusb-1.0.29-source.tar.bz2` 与 `SHA256SUMS`。
+- **校验与首次打开**：
+  1. 解压前建议核对完整性：
+     ```bash
+     shasum -a 256 -c SHA256SUMS
+     ```
+  2. 默认发布包为本地 ad-hoc 签名（无 Developer ID 与 Apple 公证）。首次打开如遇 macOS 拦截提示，确认校验和一致后，请按 macOS「系统设置 → 隐私与安全性」提示放行。
+- **默认保存位置**：首次使用默认保存到系统「下载」目录（`~/Downloads`）；一旦你通过「选择文件夹…」指定其他目录或外接硬盘，渡舟会记住该路径，外接盘未挂载时会提示而不会悄悄改存到其他位置。
 
-推送与 `Resources/Info.plist` 一致的版本标签后，GitHub Actions 会在 Apple Silicon 的 macOS 运行器上测试并发布预览包。当前版本对应标签 `v0.0.2`。发布页附带 ZIP、libusb 完整源码包和 `SHA256SUMS`。包是本地签名，没有 Developer ID，也没有 Apple 公证。发布出现之前，按下面的步骤从源码构建。
+---
 
-### 1. 从源码构建
+## 常见问题
 
-目前以源码构建为主要使用方式。需要 macOS 14+、Xcode / Swift 工具链、Go 1.26+、`pkg-config` 和 Python 3。构建环境说明见[验证状态](docs/validation.md)。
+| 问题 | 说明与处理 |
+| --- | --- |
+| 会不会修改或删除手机上的文件？ | 不会。Android MTP 与 iPhone `ImageCaptureCore` 均严格只读，不上传、不修改、不重命名、不删除手机原文件。 |
+| 连接 Android 手机时还会弹出密码吗？ | 默认优先普通无密码连接；若被 macOS 相机服务（`ptpcamerad`）占用且当前未连 iPhone，会自动以当前用户权限免密释放并重试，通常无需输入密码。仅在免密释放失败且开启兜底开关时才会请求一次系统授权，连接后立即永久降权。可在「设置 → USB 连接」随时调整。 |
+| 导出的动态照片为什么在访达（Finder）里不动？ | macOS 访达不会把散文件合体播实况，也不识别 Android Motion Photo。iPhone 实况把成对的 `.HEIC + .MOV` 一起拖入 Mac「照片」App 即可播；Android 动态 JPG 可在渡舟内按空格直接播，或用「本地工具 → 动态照片处理」转成实况对再拖入「照片」App。 |
+| 找不到手机或提示 `LIBUSB_ERROR_ACCESS`？ | 确认使用支持数据传输的 USB 线、手机已解锁并选择「文件传输」（iPhone 轻点「信任此电脑」），退出 OpenMTP / Android File Transfer 等占用程序后重连。 |
+| 取消、断线或重启后未完成的下载怎么办？ | 重新连接原手机并确保原目标目录可用后，在「下载任务」页点击「继续未完成」即可核对已完成文件并续传剩余项目（不自动后台重跑）。 |
 
-缺少工具时，可安装 Xcode Command Line Tools，并通过 Homebrew 安装 Go 和 pkg-config：
+更多排障、exFAT 兼容说明与目录筛选规则详见 [使用指南](docs/usage.md) 与 [USB 授权说明](docs/usb-access.md)。
 
-```sh
+---
+
+## 安全、隐私与卸载
+
+- **纯本机离线运行**：无账号、无遥测、无自动更新网络请求、不监听网络端口；设置页「关于与诊断」复制的摘要严格脱敏，不包含路径、文件名、设备名称或序列号。
+- **最小权限与进程隔离**：主界面进程不加载 USB/MTP 原生库；兜底管理员授权仅用于单次初始化连接，成功后立即永久降权，不安装常驻提权服务，不保存密码。
+- **本地数据与卸载**：退出并删除 `Ferry.app` 即可卸载。应用偏好保存在 macOS `local.ferry.app` 域，任务恢复索引与传输报告保存在 `~/Library/Application Support/Ferry/`，删除应用不会自动清除你的下载文件或历史报告，可按需手动清理。安全边界与漏洞报告方式见 [SECURITY.md](SECURITY.md)。
+
+---
+
+## 从源码构建与测试
+
+需要 macOS 14+、Xcode / Swift 工具链、Go 1.26+、`pkg-config` 和 Python 3：
+
+```bash
 xcode-select --install
 brew install go pkg-config
 ```
 
-取得源码后，在仓库根目录运行：
+在仓库根目录执行：
 
-```sh
+```bash
+# 运行全量检查（本地化巡检、版本校验、Go race/vet/vendored MTP、Swift 300+ 测试、引擎烟雾测试）
 ./scripts/test.sh
+
+# 构建本机架构 .app、ZIP、libusb 源码包与 SHA256SUMS（含路径泄漏检查与严格签名校验）
 ./scripts/build-app.sh
+
+# 启动应用
 open dist/Ferry.app
 ```
 
-默认测试使用模拟设备；仅在显式设置真机测试环境变量时连接手机。首次构建会下载固定版本的 libusb 源码并核对 SHA-256，在项目内编译。Go 使用仓库内固定的 vendored 依赖，不需要安装系统级 libusb。
+> 首次构建会自动下载固定版本 `libusb` 源码并核对 SHA-256 在项目内编译打包，Go 使用仓库内固定的 vendored 依赖（`-mod=vendor`）。测试默认全程使用模拟设备，不触碰真实 USB 手机、真实照片或系统废纸篓。
 
-构建生成当前 Mac 架构的 `.app`、ZIP、libusb 源码包和校验文件。`dist/Ferry.app` 采用 ad-hoc 本地签名，没有 Developer ID，也没有 Apple 公证。macOS 可能拦截未公证应用。仓库没有另写放行步骤，请按系统提示处理。
+---
 
-### 2. 从手机下载
-
-1. 用支持数据传输的 USB 线连接手机，解锁并选择“文件传输”，允许手机端的文件访问提示。
-2. 退出 OpenMTP、Android File Transfer 等可能占用 MTP 的工具。单台手机会自动连接；多台接入时，在左侧“我的设备”选择一台后点击“手动连接”。
-3. 双击进入目录，单击文件名或勾选项目；支持 ⌘ / Shift 多选，也可先按年月或类型筛选，再点“全选”。
-4. 选择保存位置，点击“下载到 Mac”。默认直接保存到所选位置；同名文件会弹窗询问保留两者、跳过或替换。需要按批次归档时，勾选“为本次下载创建文件夹”。在左侧“下载任务”查看进度、报告或打开结果目录。
-
-启用临时 USB 接管时，本地包可能弹出 macOS 管理员认证。连接建立后，helper 永久降回当前用户权限，再浏览和下载。不安装后台服务，不保存密码，也不终止系统相机服务。接管期间，所选手机的照片导入或 ADB 可能短暂不可用，断开后归还。说明见 [USB 授权](docs/usb-access.md)。
-
-### 3. 只整理本机文件
-
-侧栏打开“本地工具”，选择对应卡片。这些工具处理选定的 Mac 文件夹，不需要连接手机。
-
-没有手机时，可以在“设置 → 体验与测试”开启“演示模式（示例数据）”，点击“连接演示手机”；也可以运行：
-
-```sh
-open dist/Ferry.app --args --demo
-```
-
-演示模式不访问手机。下载仍会向选定的 Mac 目录写入合成文件。
-
-## 使用前须知
-
-- **同名文件会询问。** 可选保留两者、跳过或替换。“全部应用”只对当前这次下载或这次本地归档生效。替换只作用于已经完整写入并校验过的本地普通文件。
-- **未完成的任务要手动继续。** 取消会等当前文件或正在进行的设备操作结束，再停止剩余任务。退出前会确认。下次启动时，未完成任务显示“等待恢复”；连接原手机后点击“继续未完成”，不会自动传输。手机没有稳定标识时，只能在原来那次连接里继续。单个文件不支持从中断处接着传。
-- **SHA-256 是本地落盘文件的摘要。** 它不表示已经和手机端的哈希比对过。
-- **完整预览会先把整个文件读到 Mac 的私有临时目录。** 网格不会自动下载完整视频、文档或音频。能否播放取决于 macOS 解码器。
-
-exFAT 的额外复制与临时空间、筛选规则、预览格式和清理方法见[使用指南](docs/usage.md)。
-
-## 常见问题
-
-| 问题 | 处理方式 |
-| --- | --- |
-| 会不会改手机上的文件 | 不会。浏览、预览和下载都只读取手机。不上传、不删除、不重命名。 |
-| 为什么弹出管理员认证 | 临时接管被系统占用的 USB 接口时需要。连接建立后 helper 永久降回当前用户权限，不安装后台服务，不保存密码，也不终止系统相机服务。可在“设置 → USB 连接”关闭接管，仍可尝试普通连接。 |
-| 下载归档和本地归档怎么选 | 下载归档只整理这次从手机导出的文件，在“设置 → 下载”里开关。本地归档整理已经在 Mac 上、且已勾选的文件。两边使用的日期来源不同，见上文“想做什么”。 |
-| 第一次打不开应用 | 本地预览包没有 Developer ID，也没有公证，macOS 可能拦截。请按系统对未公证应用的提示处理，并查看[验证状态](docs/validation.md)里的签名说明。 |
-| 找不到手机 | 检查数据线、解锁状态和 USB“文件传输”模式；退出其他 MTP 应用。多台接入时先选择目标手机。 |
-| 提示接口被占用或 `LIBUSB_ERROR_ACCESS` | 退出其他传输或照片导入程序。需要时在“设置 → USB 连接”允许临时接管，并完成系统认证。 |
-| 大目录读取慢或大小显示“未读取” | 首次枚举可能较慢。大小按需读取，可点击“读取大小”或按大小排序。手机内容变化后使用“刷新目录”。 |
-| 下载失败后队列暂停 | 检查连接，连接原手机后点击“继续队列”。失败任务不会自动重跑，需要重新选择并加入队列。 |
-| 无法预览某种格式 | 扩展名可识别，不代表系统支持其编码。可以下载后用其他应用打开。 |
-
-连接错误、引擎退出与临时文件处理见[使用指南中的排障说明](docs/usage.md#排障与清理)。反馈问题时请附系统版本、手机型号、复现步骤和脱敏错误信息，避免公开文件名清单、传输报告或设备抓包。
-
-## 隐私与权限
-
-应用无账号、遥测或自动更新。运行时不上传文件、文件名或设备信息。源码构建与 CI 需要联网。请求通过本地进程通信传递，不监听网络端口。
-
-应用未启用 App Sandbox。USB/MTP 由独立 helper 处理。临时接管使用一次性系统授权，不安装常驻提权服务，也不保存密码。
-
-下载报告在本机的 `~/Library/Application Support/Ferry/Transfers/`，里面有文件名和设备显示名称。“经常访问”的目录路径与访问统计保存在本地应用偏好中。请按个人数据保管。
-
-## 开发与贡献
+## 文档、贡献与许可证
 
 | 文档 | 内容 |
 | --- | --- |
-| [使用指南](docs/usage.md) | 连接、筛选、预览、下载队列、本地工具与清理 |
-| [技术架构](docs/architecture.md) | SwiftUI、helper、进程协议和下载事务 |
-| [USB 授权](docs/usb-access.md) | 临时接管、降权与设备归还 |
-| [本地化](docs/localization.md) | 翻译资源、语言与外观维护 |
-| [验证状态](docs/validation.md) | 构建环境、设备兼容性、测试范围与当前限制 |
-| [依赖补丁](engine/vendor/README.ferry.md) | vendored MTP/USB 补丁与升级要求 |
+| [使用指南](docs/usage.md) | 连接设备、筛选排序、实况/动态照片、下载队列、7 款本地工具与排障 |
+| [USB 授权说明](docs/usb-access.md) | 免密优先释放、一次性管理员兜底、串行会话与安全边界 |
+| [技术架构](docs/architecture.md) | 应用层架构、双设备源路由、进程协议、下载事务与渲染隔离 |
+| [本地化说明](docs/localization.md) | 中英双语资源结构、实时热切换与 `check_localization.py` |
+| [验证状态](docs/validation.md) | 模拟回归、外接盘与真机实测记录及未覆盖边界 |
+| [更新日志](CHANGELOG.md) · [安全说明](SECURITY.md) · [参与贡献](CONTRIBUTING.md) | 版本历史、隐私安全边界与开发协作规范 |
 
-检查入口为 `./scripts/test.sh`，打包入口为 `./scripts/build-app.sh`。可用 Xcode 打开 `Package.swift`；日常运行建议使用打包后的 `.app`。请保留 `-mod=vendor`，重新执行 `go mod vendor` 会覆盖本地补丁。版本以 `Resources/Info.plist` 为准。
+欢迎提交 Issue 和 Pull Request（反馈问题时建议附上「设置 → 关于与诊断」的脱敏摘要）。
 
-测试构建目录可通过 `FERRY_TEST_BUILD_DIR` 指定；打包支持 `FERRY_BUILD_DIR` 和 `FERRY_DIST_DIR`。调试可用 `FERRY_ENGINE_PATH` 指定 helper，`FERRY_DEMO=1` 强制使用演示设备。
-
-推送到 `main` 和拉取请求时会运行验证与构建。`v*` 标签会另外发布预览包，标签必须与 `Resources/Info.plist` 的版本一致，例如 `v0.0.2`。发布运行器是 `macos-15`（Apple Silicon），产物为 ZIP、libusb 完整源码包和 `SHA256SUMS`。
-
-## 许可证
-
-自有代码采用 [MIT](LICENSE)。目录批量读取与解析模块改编自 OpenMTP 的 MIT 代码，底层使用 `go-mtpfs`、`usb` 和动态链接的 libusb。第三方许可、补丁说明及库替换方式见[第三方组件说明](ThirdPartyNotices/README.txt)。libusb 采用 LGPL-2.1-or-later，发布包须保留许可证并提供对应完整源码。
+本项目第一方源码基于 [MIT License](LICENSE) 开源；发行包附带动态链接 `libusb`（LGPL-2.1-or-later）完整源码包与第三方开源许可声明（[ThirdPartyNotices/README.txt](ThirdPartyNotices/README.txt)）。

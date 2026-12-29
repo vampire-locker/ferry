@@ -145,6 +145,10 @@ func (d *Demo) Thumbnail(ctx context.Context, id uint32, w io.Writer) error {
 }
 
 func (d *Demo) ListForBrowse(ctx context.Context, storage, parent uint32, includeSizes bool) ([]transfer.Entry, error) {
+	return d.ListForBrowseOptions(ctx, storage, parent, includeSizes, true)
+}
+
+func (d *Demo) ListForBrowseOptions(ctx context.Context, storage, parent uint32, includeSizes, includeModified bool) ([]transfer.Entry, error) {
 	entries, err := d.List(ctx, storage, parent)
 	if !includeSizes {
 		for i := range entries {
@@ -153,7 +157,26 @@ func (d *Demo) ListForBrowse(ctx context.Context, storage, parent uint32, includ
 			}
 		}
 	}
+	if !includeModified && parent != 0 {
+		for i := range entries {
+			if !entries[i].IsDirectory {
+				entries[i].Modified = -1
+			}
+		}
+	}
 	return entries, err
+}
+
+func (d *Demo) Dates(ctx context.Context, storage, parent uint32) ([]transfer.ObjectDate, error) {
+	entries, err := d.List(ctx, storage, parent)
+	if err != nil {
+		return nil, err
+	}
+	dates := make([]transfer.ObjectDate, 0, len(entries))
+	for _, entry := range entries {
+		dates = append(dates, transfer.ObjectDate{ID: entry.ID, Modified: entry.Modified})
+	}
+	return dates, nil
 }
 
 func (d *Demo) Sizes(ctx context.Context, storage, parent uint32) ([]transfer.ObjectSize, error) {

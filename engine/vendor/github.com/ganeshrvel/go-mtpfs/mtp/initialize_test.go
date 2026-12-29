@@ -32,17 +32,17 @@ func TestAlternateSettingDoesNotResetActiveEndpoints(t *testing.T) {
 	}
 }
 
-func TestSessionRecoveryRequiresCaptureAndCompleteResponse(t *testing.T) {
+func TestSessionRecoveryRequiresClaimedInterfaceAndCompleteResponse(t *testing.T) {
 	already := RCError(RC_SessionAlreadyOpened)
 	for _, tc := range []struct {
 		name                    string
-		captured                bool
+		claimed                 bool
 		first, closeErr, second error
 		opens, closes           int
 		want                    error
 	}{
 		{"normal", true, nil, nil, nil, 1, 0, nil},
-		{"uncaptured", false, already, nil, nil, 1, 0, already},
+		{"unclaimed", false, already, nil, nil, 1, 0, already},
 		{"timeout", true, usb.ERROR_TIMEOUT, nil, nil, 1, 0, usb.ERROR_TIMEOUT},
 		{"sync", true, SyncError("bad packet"), nil, nil, 1, 0, SyncError("bad packet")},
 		{"recover", true, already, nil, nil, 2, 1, nil},
@@ -51,7 +51,7 @@ func TestSessionRecoveryRequiresCaptureAndCompleteResponse(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			opens, closes := 0, 0
-			err := openSessionWithRecovery(tc.captured, func() error {
+			err := openSessionWithRecovery(tc.claimed, func() error {
 				opens++
 				if opens == 1 {
 					return tc.first

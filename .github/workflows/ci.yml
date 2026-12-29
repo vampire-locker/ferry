@@ -1,15 +1,27 @@
 name: 验证与构建
+
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+
 permissions:
   contents: read
+
+concurrency:
+  group: ferry-ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   verify:
+    name: Test and package macOS
     runs-on: macos-15
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@v5
         with:
           go-version-file: engine/go.mod
@@ -18,10 +30,16 @@ jobs:
           HOMEBREW_NO_AUTO_UPDATE: 1
           HOMEBREW_NO_ENV_HINTS: 1
         run: command -v pkg-config || brew install pkg-config
+      - name: 校验版本与本地化
+        run: |
+          python3 scripts/check_localization.py
+          python3 scripts/check_release.py versions
       - name: 测试
         run: ./scripts/test.sh
       - name: 构建本地预览包
         run: ./scripts/build-app.sh
+      - name: 核对打包产物
+        run: python3 scripts/check_release.py smoke --app dist/Ferry.app --dist dist
       - uses: actions/upload-artifact@v4
         with:
           name: Ferry-local-preview
@@ -29,3 +47,5 @@ jobs:
             dist/*.zip
             dist/*source.tar.bz2
             dist/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7

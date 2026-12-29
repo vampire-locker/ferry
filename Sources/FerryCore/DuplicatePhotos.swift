@@ -1,3 +1,4 @@
+import AVFoundation
 import CoreGraphics
 import CryptoKit
 import Darwin
@@ -28,9 +29,26 @@ public struct DuplicatePhoto: Identifiable, Sendable {
   public let size: Int64
   public let modified: Date
   public let created: Date?
+  public let isVideo: Bool
   public var id: String { relativePath }
   fileprivate let parts: [String]
   fileprivate let stamp: DuplicateStamp
+}
+
+public enum DuplicateKeepStrategy: String, CaseIterable, Identifiable, Sendable {
+  case cleanestName
+  case shallowestPath
+  case oldestCreation
+
+  public var id: Self { self }
+
+  public var title: String {
+    switch self {
+    case .cleanestName: return L10n.text("优先保留规整文件名")
+    case .shallowestPath: return L10n.text("优先保留目录层级较浅")
+    case .oldestCreation: return L10n.text("优先保留最早创建")
+    }
+  }
 }
 
 public struct DuplicatePhotoGroup: Identifiable, Sendable {
@@ -38,10 +56,13 @@ public struct DuplicatePhotoGroup: Identifiable, Sendable {
   public let hash: String
   public let photos: [DuplicatePhoto]
   public let duplicateBytes: Int64
+  public var isVideo: Bool { photos.first?.isVideo ?? false }
 }
 
 public struct DuplicateScanSummary: Sendable {
   public var images = 0
+  public var videos = 0
+  public var totalFiles: Int { images + videos }
   public var hashed = 0
   public var skipped = 0
   public var failed = 0
@@ -125,12 +146,94 @@ public enum DuplicatePhotos {
     return hasher.finalize().map { String(format: "%02x", $0) }.joined()
   }
 
+  private static let quickFilterThreshold: Int64 = 2 << 20  // 2 MiB
+  private static let quickFilterChunkSize = 64 << 10  // 64 KiB head + 64 KiB tail
+
+  private static func quickFingerprint(
+    _ fd: Int32, item: DuplicatePhoto, cancellation: PhotoRepairCancellation
+  ) throws -> String {
+    try validate(fd, item: item)
+    var hasher = SHA256()
+    var buffer = [UInt8](repeating: 0, count: quickFilterChunkSize)
+    let headLen = Int(min(Int64(quickFilterChunkSize), item.size))
+    let tailOffset = max(0, item.size - Int64(quickFilterChunkSize))
+    for offset in [Int64(0), tailOffset] {
+      if cancellation.isCancelled { throw CancellationError() }
+      let len = Int(min(Int64(quickFilterChunkSize), item.size - offset))
+      var readSoFar = 0
+      while readSoFar < len {
+        let n = buffer.withUnsafeMutableBytes { bytes -> Int in
+          let base = bytes.baseAddress!.advanced(by: readSoFar)
+          var r: Int
+          repeat {
+            r = pread(fd, base, len - readSoFar, off_t(offset + Int64(readSoFar)))
+          } while r < 0 && errno == EINTR
+          return r
+        }
+        guard n > 0 else { throw n == 0 ? changedError : LocalImageFiles.systemError() }
+        readSoFar += n
+      }
+      buffer.withUnsafeBytes { bytes in
+        hasher.update(bufferPointer: UnsafeRawBufferPointer(start: bytes.baseAddress, count: len))
+      }
+      if offset == 0 && headLen >= item.size { break }
+    }
+    try validate(fd, item: item)
+    return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+  }
+
+  private static let copySuffixPattern = try! NSRegularExpression(
+    pattern: #"(?:\s*\(\d+\)|\s+copy(?:\s+\d+)?|\s+副本(?:\s*\d+)?|[_-]copy\d*)$"#,
+    options: [.caseInsensitive])
+
+  private static func hasCopySuffix(_ filename: String) -> Bool {
+    let stem = (filename as NSString).deletingPathExtension as NSString
+    let range = NSRange(location: 0, length: stem.length)
+    return copySuffixPattern.firstMatch(in: stem as String, range: range) != nil
+  }
+
+  public static func chooseKeeper(
+    in group: DuplicatePhotoGroup, strategy: DuplicateKeepStrategy
+  ) -> DuplicatePhoto {
+    func cleanestOrder(_ a: DuplicatePhoto, _ b: DuplicatePhoto) -> Bool {
+      let aName = a.parts.last ?? a.relativePath
+      let bName = b.parts.last ?? b.relativePath
+      let aCopy = hasCopySuffix(aName)
+      let bCopy = hasCopySuffix(bName)
+      if aCopy != bCopy { return !aCopy }
+      if a.parts.count != b.parts.count { return a.parts.count < b.parts.count }
+      if aName.count != bName.count { return aName.count < bName.count }
+      return a.relativePath < b.relativePath
+    }
+    switch strategy {
+    case .cleanestName:
+      return group.photos.min(by: cleanestOrder) ?? group.photos[0]
+    case .shallowestPath:
+      return group.photos.min { a, b in
+        if a.parts.count != b.parts.count { return a.parts.count < b.parts.count }
+        let aName = a.parts.last ?? a.relativePath
+        let bName = b.parts.last ?? b.relativePath
+        if aName.count != bName.count { return aName.count < bName.count }
+        return a.relativePath < b.relativePath
+      } ?? group.photos[0]
+    case .oldestCreation:
+      return group.photos.min { a, b in
+        let aDate = a.created ?? a.modified
+        let bDate = b.created ?? b.modified
+        if aDate != bDate { return aDate < bDate }
+        return cleanestOrder(a, b)
+      } ?? group.photos[0]
+    }
+  }
+
   public static func scan(
-    folder: URL, recursive: Bool, cancellation: PhotoRepairCancellation,
+    folder: URL, recursive: Bool, images: Bool = true, videos: Bool = false,
+    cancellation: PhotoRepairCancellation,
     progress: @Sendable (DuplicatePhotoProgress) -> Void = { _ in }
   ) throws -> DuplicatePhotoPlan {
     let access = folder.startAccessingSecurityScopedResource()
     defer { if access { folder.stopAccessingSecurityScopedResource() } }
+    guard images || videos else { throw EngineFailure(L10n.text("请至少选择图片或视频。")) }
     let root = try LocalImageFiles.openRoot(folder)
     defer { close(root) }
     let rootInfo = try LocalImageFiles.checkedStat(root)
@@ -159,7 +262,7 @@ public enum DuplicatePhotos {
         let now = ProcessInfo.processInfo.systemUptime
         if now - lastPublish >= 0.1 {
           var update = DuplicatePhotoProgress()
-          update.processed = summary.images
+          update.processed = summary.totalFiles
           update.currentPath = parts.joined(separator: "/")
           progress(update)
           lastPublish = now
@@ -189,9 +292,14 @@ public enum DuplicatePhotos {
           }
           continue
         }
-        guard RemoteEntry.isImageFilename(url.lastPathComponent) else { continue }
-        summary.images += 1
-        if summary.images > 1_000_000 { throw changedError }
+        let isVideo = RemoteEntry.isVideoFilename(url.lastPathComponent)
+        guard isVideo ? videos : images && RemoteEntry.isImageFilename(url.lastPathComponent) else {
+          continue
+        }
+        if isVideo { summary.videos += 1 } else { summary.images += 1 }
+        if summary.totalFiles > 1_000_000 {
+          throw EngineFailure(L10n.text("媒体数量超过安全限制，请分批选择文件夹。"))
+        }
         let fd = try LocalImageFiles.openItem(root, parts)
         defer { close(fd) }
         let info = try LocalImageFiles.checkedStat(fd)
@@ -208,17 +316,46 @@ public enum DuplicatePhotos {
               info.st_mtimespec.tv_nsec) / 1e9),
           created: info.st_birthtimespec.tv_sec > 0
             ? Date(timeIntervalSince1970: Double(info.st_birthtimespec.tv_sec)) : nil,
+          isVideo: isVideo,
           parts: parts, stamp: DuplicateStamp(info))
         sizes[item.size, default: []].append(item)
       } catch {
         summary.failed += 1
         if parts.count > 128 { enumerator.skipDescendants() }
       }
-      if summary.images > 1_000_000 { throw EngineFailure(L10n.text("图片数量超过安全限制，请分批选择文件夹。")) }
+      if summary.totalFiles > 1_000_000 {
+        throw EngineFailure(L10n.text("媒体数量超过安全限制，请分批选择文件夹。"))
+      }
     }
-    let candidates = sizes.values.filter { $0.count > 1 }.flatMap { $0 }.sorted {
-      $0.relativePath < $1.relativePath
+
+    // For large files (>= 2 MiB) sharing exact size, run a fast 64 KiB head+tail pre-filter
+    // before full SHA-256 hashing. Final duplicate grouping ALWAYS requires full SHA-256.
+    var candidates: [DuplicatePhoto] = []
+    for (size, bucket) in sizes where bucket.count > 1 {
+      if cancellation.isCancelled { throw CancellationError() }
+      if size >= quickFilterThreshold {
+        var quickBuckets: [String: [DuplicatePhoto]] = [:]
+        for item in bucket {
+          if cancellation.isCancelled { throw CancellationError() }
+          do {
+            let fd = try LocalImageFiles.openItem(root, item.parts)
+            defer { close(fd) }
+            let fp = try quickFingerprint(fd, item: item, cancellation: cancellation)
+            quickBuckets[fp, default: []].append(item)
+          } catch is CancellationError {
+            throw CancellationError()
+          } catch {
+            summary.failed += 1
+          }
+        }
+        for sub in quickBuckets.values where sub.count > 1 {
+          candidates.append(contentsOf: sub)
+        }
+      } else {
+        candidates.append(contentsOf: bucket)
+      }
     }
+    candidates.sort { $0.relativePath < $1.relativePath }
     sizes.removeAll()
     var hashes: [String: [DuplicatePhoto]] = [:]
     for (index, item) in candidates.enumerated() {
@@ -411,6 +548,25 @@ public enum DuplicatePhotos {
     guard let fd = try? LocalImageFiles.openItem(root, item.parts) else { return nil }
     defer { close(fd) }
     guard (try? validate(fd, item: item)) != nil else { return nil }
+    if item.isVideo {
+      let url = plan.folder.appendingPathComponent(item.relativePath)
+      let asset = AVURLAsset(url: url)
+      let generator = AVAssetImageGenerator(asset: asset)
+      generator.appliesPreferredTrackTransform = true
+      generator.maximumSize = CGSize(width: 144, height: 144)
+      let frame =
+        (try? generator.copyCGImage(
+          at: CMTime(seconds: 0.1, preferredTimescale: 600), actualTime: nil))
+        ?? (try? generator.copyCGImage(at: .zero, actualTime: nil))
+      guard let image = frame, (try? validate(fd, item: item)) != nil, !cancellation.isCancelled,
+        let bitmap = CGContext(
+          data: nil, width: image.width, height: image.height, bitsPerComponent: 8,
+          bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+      else { return nil }
+      bitmap.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+      return bitmap.makeImage()
+    }
     let reader = ThumbnailReader(fd: fd, cancellation: cancellation)
     let info = Unmanaged.passRetained(reader).toOpaque()
     var callbacks = CGDataProviderDirectCallbacks(

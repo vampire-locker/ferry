@@ -113,11 +113,16 @@ final class BrowserSettingsTests: XCTestCase {
     XCTAssertTrue(host.bounds.contains(pathFrame), "Path frame \(pathFrame) leaves the page")
     let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
     host.cacheDisplay(in: host.bounds, to: bitmap)
-    let runs = buttonRuns(in: bitmap, host: host, beside: pathFrame)
+    let buttons = actionButtonFrames(in: host, beside: pathFrame)
     XCTAssertGreaterThanOrEqual(
-      runs.count, 2,
-      "Download bar must keep the folder picker and download buttons visible, runs \(runs)")
-    XCTAssertTrue(runs.allSatisfy { $0 >= 40 }, "Download buttons must keep their width, runs \(runs)")
+      buttons.count, 2,
+      "Download bar must keep the folder picker and download buttons visible, frames \(buttons)")
+    XCTAssertTrue(
+      buttons.allSatisfy { host.bounds.contains($0) && $0.width >= 40 && $0.height >= 24 },
+      "Download buttons must keep their size inside the page, frames \(buttons)")
+    XCTAssertTrue(
+      buttons.allSatisfy { hasPaintedPixels(in: bitmap, host: host, rect: $0) },
+      "Download buttons must paint visible chrome/labels, frames \(buttons)")
   }
 
   func testUnavailableSavedLocationIsRetainedAndRecoversWithoutRedirecting() throws {
@@ -395,59 +400,65 @@ final class BrowserSettingsTests: XCTestCase {
     return texts
   }
 
-  private func buttonRuns(in bitmap: NSBitmapImageRep, host: NSView, beside pathFrame: CGRect)
-    -> [CGFloat]
-  {
+  private func actionButtonFrames(in host: NSView, beside pathFrame: CGRect) -> [CGRect] {
+    var frames: [CGRect] = []
+    func visit(_ view: NSView) {
+      if view !== host {
+        let localRect = view.convert(view.bounds, to: host)
+        if localRect.minX >= pathFrame.maxX - 2,
+          localRect.width >= 40, localRect.width < host.bounds.width * 0.6,
+          localRect.height >= 20, localRect.height <= 64,
+          localRect.maxY >= pathFrame.minY - 8,
+          localRect.minY <= pathFrame.maxY + 24
+        {
+          frames.append(localRect)
+        }
+      }
+      for subview in view.subviews { visit(subview) }
+    }
+    visit(host)
+    // Deduplicate nested views sharing the same button frame.
+    var unique: [CGRect] = []
+    for frame in frames.sorted(by: { $0.minX < $1.minX }) {
+      if !unique.contains(where: { abs($0.minX - frame.minX) < 4 && abs($0.width - frame.width) < 4 }) {
+        unique.append(frame)
+      }
+    }
+    return unique
+  }
+
+  private func hasPaintedPixels(in bitmap: NSBitmapImageRep, host: NSView, rect: CGRect) -> Bool {
     let scaleX = CGFloat(bitmap.pixelsWide) / host.bounds.width
     let scaleY = CGFloat(bitmap.pixelsHigh) / host.bounds.height
-    func color(at point: CGPoint, flipped: Bool) -> NSColor? {
-      let x = min(bitmap.pixelsWide - 1, max(0, Int((point.x * scaleX).rounded())))
-      let yFromBottom = min(bitmap.pixelsHigh - 1, max(0, Int((point.y * scaleY).rounded())))
-      let y = flipped ? bitmap.pixelsHigh - 1 - yFromBottom : yFromBottom
-      return bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB)
+    func sample(x: CGFloat, y: CGFloat, flipped: Bool) -> NSColor? {
+      let px = min(bitmap.pixelsWide - 1, max(0, Int((x * scaleX).rounded())))
+      let pyBottom = min(bitmap.pixelsHigh - 1, max(0, Int((y * scaleY).rounded())))
+      let py = flipped ? bitmap.pixelsHigh - 1 - pyBottom : pyBottom
+      return bitmap.colorAt(x: px, y: py)?.usingColorSpace(.sRGB)
     }
     func distance(_ lhs: NSColor, _ rhs: NSColor) -> CGFloat {
-      let red = lhs.redComponent - rhs.redComponent
-      let green = lhs.greenComponent - rhs.greenComponent
-      let blue = lhs.blueComponent - rhs.blueComponent
-      return (red * red + green * green + blue * blue).squareRoot()
+      let r = lhs.redComponent - rhs.redComponent
+      let g = lhs.greenComponent - rhs.greenComponent
+      let b = lhs.blueComponent - rhs.blueComponent
+      return (r * r + g * g + b * b).squareRoot()
     }
-    let background = color(at: CGPoint(x: 8, y: 8), flipped: false) ?? .windowBackgroundColor
-    func contrast(flipped: Bool) -> Int {
+    let background = sample(x: 8, y: 8, flipped: false) ?? .windowBackgroundColor
+    for flipped in [false, true] {
       var hits = 0
-      var x = pathFrame.minX + 4
-      while x < pathFrame.maxX - 4 {
-        if let sample = color(at: CGPoint(x: x, y: pathFrame.midY), flipped: flipped),
-          distance(sample, background) > 0.25
-        {
-          hits += 1
+      var y = rect.minY + 4
+      while y < rect.maxY - 4 {
+        var x = rect.minX + 6
+        while x < rect.maxX - 6 {
+          if let color = sample(x: x, y: y, flipped: flipped), distance(color, background) > 0.08 {
+            hits += 1
+            if hits >= 20 { return true }
+          }
+          x += 3
         }
-        x += 2
+        y += 3
       }
-      return hits
     }
-    let flipped = contrast(flipped: true) > contrast(flipped: false)
-    var runs: [CGFloat] = []
-    var runStart: CGFloat?
-    var x = pathFrame.maxX + 8
-    let end = host.bounds.width - 2
-    func closeRun(at x: CGFloat) {
-      if let start = runStart, x - start >= 40 { runs.append(x - start) }
-      runStart = nil
-    }
-    while x < end {
-      let isContent = color(at: CGPoint(x: x, y: pathFrame.midY), flipped: flipped).map {
-        distance($0, background) > 0.25
-      } ?? false
-      if isContent {
-        if runStart == nil { runStart = x }
-      } else if runStart != nil {
-        closeRun(at: x)
-      }
-      x += 1
-    }
-    closeRun(at: end)
-    return runs
+    return false
   }
 
   private func pathFrames(in host: NSView, containing path: String) -> [CGRect] {

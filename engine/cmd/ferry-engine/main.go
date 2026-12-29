@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/ganeshrvel/go-mtpfs/mtp"
+	"github.com/ganeshrvel/usb"
 
 	"ferry.local/engine/internal/device"
 	"ferry.local/engine/internal/transfer"
@@ -72,12 +73,17 @@ func run() int {
 		}
 		time.AfterFunc(grace, func() { os.Exit(130) })
 	}()
-	encoder := json.NewEncoder(os.Stdout)
+	bufferedOut := bufio.NewWriterSize(os.Stdout, 256*1024)
+	encoder := json.NewEncoder(bufferedOut)
 	var outputLock sync.Mutex
 	emit := func(event transfer.Event) {
 		outputLock.Lock()
 		defer outputLock.Unlock()
 		if err := encoder.Encode(event); err != nil {
+			cancel()
+			return
+		}
+		if err := bufferedOut.Flush(); err != nil {
 			cancel()
 		}
 	}
@@ -86,6 +92,11 @@ func run() int {
 		// runs. Keep Go diagnostics on the authenticated, drained event channel.
 		log.SetFlags(0)
 		log.SetOutput(engineDiagnosticWriter{emit: emit})
+	} else if *serve {
+		// In plain --serve mode, mirror Go diagnostics onto both stderr (for
+		// terminal runs) and diagnostic events (so OSLog always records timings).
+		log.SetFlags(0)
+		log.SetOutput(io.MultiWriter(os.Stderr, engineDiagnosticWriter{emit: emit}))
 	}
 	if *authorize {
 		if *demo || *capture || !*serve || privileged {
@@ -115,14 +126,9 @@ func run() int {
 			output = downloads.job.Output
 		}
 		err = errors.Join(err, downloads.close(err))
-		state := "failed"
+		state := classifyErrorState(err, ctx.Err())
 		message := err.Error()
-		var authorization *mtp.DriverAuthorizationError
-		if errors.As(err, &authorization) {
-			state = "authorization_denied"
-		}
-		if errors.Is(err, context.Canceled) || ctx.Err() != nil {
-			state = "cancelled"
+		if state == "cancelled" {
 			message = i18n.Text("已停止下载，已完成的文件保留在目标文件夹中。")
 		}
 		emit(transfer.Event{Type: "error", Message: message, State: state, Output: output})
@@ -144,6 +150,9 @@ func run() int {
 	connected := false
 	var selectedTarget *transfer.USBTarget
 	handle := func(req transfer.Request) int {
+		if req.Language != "" && downloads.job == nil {
+			i18n.SetLanguage(req.Language)
+		}
 		if req.DownloadAction != "" && (!*serve || req.Operation != "download") {
 			return fail(errors.New(i18n.Text("下载调度仅支持常驻会话中的下载请求。")), "")
 		}
@@ -153,7 +162,7 @@ func run() int {
 		// A session may restart after thumbnail cancellation. Every supported
 		// request initializes USB first, and no requested work can execute
 		// until permanent privilege dropping has succeeded.
-		if req.Operation != "connect" && req.Operation != "list" && req.Operation != "sizes" && req.Operation != "download" && req.Operation != "preview" && req.Operation != "thumbnails" {
+		if req.Operation != "connect" && req.Operation != "list" && req.Operation != "sizes" && req.Operation != "dates" && req.Operation != "info" && req.Operation != "download" && req.Operation != "preview" && req.Operation != "thumbnails" {
 			return fail(errors.New(i18n.Text("未知操作")), "")
 		}
 		if !connected {
@@ -197,7 +206,11 @@ func run() int {
 			emit(transfer.Event{Type: "status", Message: i18n.Text("正在读取目录，大目录可能需要较长时间…")})
 			var entries []transfer.Entry
 			var err error
-			if browser, ok := dev.(transfer.BrowsingDevice); ok && req.IncludeSizes != nil {
+			if progressive, ok := dev.(transfer.ProgressiveBrowsingDevice); ok && (req.IncludeSizes != nil || req.IncludeModified != nil) {
+				includeSizes := req.IncludeSizes == nil || *req.IncludeSizes
+				includeModified := req.IncludeModified == nil || *req.IncludeModified
+				entries, err = progressive.ListForBrowseOptions(ctx, req.StorageID, req.ParentID, includeSizes, includeModified)
+			} else if browser, ok := dev.(transfer.BrowsingDevice); ok && req.IncludeSizes != nil {
 				entries, err = browser.ListForBrowse(ctx, req.StorageID, req.ParentID, *req.IncludeSizes)
 			} else {
 				entries, err = dev.List(ctx, req.StorageID, req.ParentID)
@@ -219,6 +232,44 @@ func run() int {
 				return fail(err, "")
 			}
 			emit(transfer.Event{Type: "sized", Sizes: sizes})
+			return 0
+		}
+		if req.Operation == "dates" {
+			emit(transfer.Event{Type: "status", Message: i18n.Text("正在读取修改时间…")})
+			progressive, ok := dev.(transfer.ProgressiveBrowsingDevice)
+			if !ok {
+				return fail(errors.New(i18n.Text("设备不支持单独读取修改时间，请刷新目录。")), "")
+			}
+			dates, err := progressive.Dates(ctx, req.StorageID, req.ParentID)
+			if err != nil {
+				return fail(err, "")
+			}
+			emit(transfer.Event{Type: "dated", Dates: dates})
+			return 0
+		}
+		if req.Operation == "info" {
+			if len(req.ObjectIDs) == 0 || len(req.ObjectIDs) > 256 {
+				return fail(errors.New(i18n.Text("批量查询对象数量超出限制")), "")
+			}
+			entries := make([]transfer.Entry, 0, len(req.ObjectIDs))
+			seen := make(map[uint32]bool, len(req.ObjectIDs))
+			for _, id := range req.ObjectIDs {
+				if seen[id] {
+					continue
+				}
+				seen[id] = true
+				entry, err := dev.Info(ctx, id)
+				if err != nil {
+					if errors.Is(err, transfer.ErrMediaObjectUnavailable) {
+						continue
+					}
+					return fail(err, "")
+				}
+				if entry.StorageID == req.StorageID {
+					entries = append(entries, entry)
+				}
+			}
+			emit(transfer.Event{Type: "inspected", Entries: entries})
 			return 0
 		}
 
@@ -340,4 +391,18 @@ type engineDiagnosticWriter struct{ emit func(transfer.Event) }
 func (writer engineDiagnosticWriter) Write(data []byte) (int, error) {
 	writer.emit(transfer.Event{Type: "diagnostic", Message: string(data)})
 	return len(data), nil
+}
+
+func classifyErrorState(err error, ctxErr error) string {
+	if errors.Is(err, context.Canceled) || ctxErr != nil {
+		return "cancelled"
+	}
+	var authorization *mtp.DriverAuthorizationError
+	if errors.As(err, &authorization) {
+		return "authorization_denied"
+	}
+	if errors.Is(err, usb.ERROR_ACCESS) || errors.Is(err, usb.ERROR_BUSY) {
+		return "usb_busy"
+	}
+	return "failed"
 }

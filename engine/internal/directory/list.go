@@ -39,21 +39,27 @@ func Supported(info *mtp.DeviceInfo) bool {
 }
 
 func List(ctx context.Context, dev Reader, storage, parent uint32, status Status) ([]transfer.Entry, error) {
-	return list(ctx, dev, storage, parent, status, true)
+	return list(ctx, dev, storage, parent, status, true, true)
 }
 
-func list(ctx context.Context, dev Reader, storage, parent uint32, status Status, includeSizes bool) ([]transfer.Entry, error) {
+func list(ctx context.Context, dev Reader, storage, parent uint32, status Status, includeSizes, includeModified bool) ([]transfer.Entry, error) {
 	started := time.Now()
 	datasets := make(map[uint16]*propertyList)
-	properties := []struct {
+	type propSpec struct {
 		code  uint16
 		label string
-	}{
-		{propertyParent, i18n.Text("目录关系")}, {propertyName, i18n.Text("文件名")}, {propertyFormat, i18n.Text("文件类型")},
-		{propertySize, i18n.Text("文件大小")}, {propertyModified, i18n.Text("修改时间")},
 	}
-	if !includeSizes {
-		properties = append(properties[:3], properties[4:]...)
+	properties := make([]propSpec, 0, 5)
+	properties = append(properties,
+		propSpec{propertyParent, i18n.Text("目录关系")},
+		propSpec{propertyName, i18n.Text("文件名")},
+		propSpec{propertyFormat, i18n.Text("文件类型")},
+	)
+	if includeSizes {
+		properties = append(properties, propSpec{propertySize, i18n.Text("文件大小")})
+	}
+	if includeModified {
+		properties = append(properties, propSpec{propertyModified, i18n.Text("修改时间")})
 	}
 	for i, property := range properties {
 		if err := ctx.Err(); err != nil {
@@ -71,7 +77,7 @@ func list(ctx context.Context, dev Reader, storage, parent uint32, status Status
 		}
 		datasets[property.code] = values
 	}
-	entries, err := joinProperties(datasets, storage, parent, includeSizes)
+	entries, err := joinProperties(datasets, storage, parent, includeSizes, includeModified)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrUnsupported, err)
 	}
@@ -79,11 +85,15 @@ func list(ctx context.Context, dev Reader, storage, parent uint32, status Status
 	return entries, nil
 }
 
-func joinProperties(data map[uint16]*propertyList, storage, parent uint32, includeSizes bool) ([]transfer.Entry, error) {
+func joinProperties(data map[uint16]*propertyList, storage, parent uint32, includeSizes, includeModified bool) ([]transfer.Entry, error) {
 	parents := data[propertyParent]
-	required := []uint16{propertyName, propertyFormat, propertyModified}
+	required := make([]uint16, 0, 4)
+	required = append(required, propertyName, propertyFormat)
 	if includeSizes {
 		required = append(required, propertySize)
+	}
+	if includeModified {
+		required = append(required, propertyModified)
 	}
 	for _, property := range required {
 		if len(data[property].values) != len(parents.values) {
@@ -116,13 +126,18 @@ func joinProperties(data map[uint16]*propertyList, storage, parent uint32, inclu
 			}
 			size = int64(value)
 		}
-		modified, err := mtp.ParseDateTime(data[propertyModified].values[handle].text)
-		if err != nil {
-			return nil, fmt.Errorf("invalid date for object %d: %w", handle, err)
-		}
-		unix := int64(0)
-		if !modified.IsZero() {
-			unix = modified.Unix()
+		unix := int64(-1) // Browsing explicitly requested without modified dates.
+		if includeModified {
+			modified, err := mtp.ParseDateTime(data[propertyModified].values[handle].text)
+			if err != nil {
+				return nil, fmt.Errorf("invalid date for object %d: %w", handle, err)
+			}
+			unix = 0
+			if !modified.IsZero() {
+				unix = modified.Unix()
+			}
+		} else if isDirectory {
+			unix = 0
 		}
 		entries = append(entries, transfer.Entry{ID: handle, StorageID: storage, Name: name, IsDirectory: isDirectory, Size: size, Modified: unix})
 	}
@@ -133,14 +148,20 @@ func joinProperties(data map[uint16]*propertyList, storage, parent uint32, inclu
 // is injected so tests can prove no metadata reads occur after transport failure.
 func Read(ctx context.Context, dev Reader, supported bool, storage, parent uint32, status Status,
 	fallback func() ([]transfer.Entry, error)) ([]transfer.Entry, error) {
-	return ReadForBrowse(ctx, dev, supported, storage, parent, status, true, fallback)
+	return ReadForBrowseWithOptions(ctx, dev, supported, storage, parent, status, true, true, fallback)
 }
 
 // Only browsing may omit sizes. Download traversal always calls Read/List.
 func ReadForBrowse(ctx context.Context, dev Reader, supported bool, storage, parent uint32, status Status,
 	includeSizes bool, fallback func() ([]transfer.Entry, error)) ([]transfer.Entry, error) {
+	return ReadForBrowseWithOptions(ctx, dev, supported, storage, parent, status, includeSizes, true, fallback)
+}
+
+// Only browsing may omit sizes or modified dates for fast first paint.
+func ReadForBrowseWithOptions(ctx context.Context, dev Reader, supported bool, storage, parent uint32, status Status,
+	includeSizes, includeModified bool, fallback func() ([]transfer.Entry, error)) ([]transfer.Entry, error) {
 	if supported && parent != 0 && parent != mtp.GOH_ROOT_PARENT {
-		entries, err := list(ctx, dev, storage, parent, status, includeSizes)
+		entries, err := list(ctx, dev, storage, parent, status, includeSizes, includeModified)
 		if err == nil {
 			return entries, nil
 		}
@@ -199,9 +220,42 @@ func Sizes(ctx context.Context, dev Reader, parent uint32) ([]transfer.ObjectSiz
 		}
 		size := values.values[id].number
 		if size > math.MaxInt64 {
+			if id == parent {
+				result = append(result, transfer.ObjectSize{ID: id, Size: 0})
+				continue
+			}
 			return nil, fmt.Errorf("%w: invalid file size for object %d", ErrUnsupported, id)
 		}
 		result = append(result, transfer.ObjectSize{ID: id, Size: int64(size)})
+	}
+	return result, nil
+}
+
+// Dates reads only the DateModified property (0xdc09), used for two-phase
+// progressive directory loading so large camera folders appear immediately.
+func Dates(ctx context.Context, dev Reader, parent uint32) ([]transfer.ObjectDate, error) {
+	values, err := readProperty(ctx, dev, parent, propertyModified, i18n.Text("修改时间"))
+	if err != nil {
+		return nil, err
+	}
+	result := make([]transfer.ObjectDate, 0, len(values.handles))
+	for _, id := range values.handles {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		modified, err := mtp.ParseDateTime(values.values[id].text)
+		if err != nil {
+			if id == parent {
+				result = append(result, transfer.ObjectDate{ID: id, Modified: 0})
+				continue
+			}
+			return nil, fmt.Errorf("%w: invalid date for object %d: %v", ErrUnsupported, id, err)
+		}
+		unix := int64(0)
+		if !modified.IsZero() {
+			unix = modified.Unix()
+		}
+		result = append(result, transfer.ObjectDate{ID: id, Modified: unix})
 	}
 	return result, nil
 }

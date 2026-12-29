@@ -608,7 +608,10 @@ func (d *Device) dataPrint(ep byte, data []byte) {
 }
 
 // The linux usb stack can send 16kb per call, according to libusb.
+// Ferry uses a 256 KiB bulkRead buffer on macOS (multiple of 512/1024 USB packet size)
+// to cut USB roundtrips during large directory property reads and media downloads.
 const rwBufSize = 0x4000
+const readBufSize = 0x40000
 
 // bulkWrite returns the number of non-header bytes written.
 func (d *Device) bulkWrite(hdr *usbBulkHeader, r io.Reader, size int64, req *Container, progressCb ProgressFunc) (n int64, err error) {
@@ -688,7 +691,7 @@ func (d *Device) bulkWrite(hdr *usbBulkHeader, r io.Reader, size int64, req *Con
 }
 
 func (d *Device) bulkRead(w io.Writer, progressCb ProgressFunc) (n int64, lastPacket []byte, err error) {
-	var buf [rwBufSize]byte
+	buf := make([]byte, readBufSize)
 	var lastRead int
 
 	for {

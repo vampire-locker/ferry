@@ -3,11 +3,26 @@ package device
 import (
 	"context"
 	"errors"
+	"ferry.local/engine/internal/i18n"
 	"fmt"
 	"github.com/ganeshrvel/usb"
 	"strings"
 	"testing"
 )
+
+func TestConnectionNoMTPDevicesIsLocalized(t *testing.T) {
+	defer i18n.SetLanguage("zh-Hans")
+
+	i18n.SetLanguage("zh-Hans")
+	if got := connectionError(errors.New("no MTP devices found")).Error(); got != "未找到支持 MTP 的手机" {
+		t.Fatalf("zh-Hans got=%q", got)
+	}
+
+	i18n.SetLanguage("en")
+	if got := connectionError(errors.New("no MTP devices found")).Error(); got != "no MTP devices found" {
+		t.Fatalf("en got=%q", got)
+	}
+}
 
 func TestConnectionTimeoutKeepsErrorIdentityAndExplainsRecovery(t *testing.T) {
 	err := connectionError(fmt.Errorf("open: %w", usb.ERROR_TIMEOUT))

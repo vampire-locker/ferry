@@ -199,6 +199,11 @@ public final class USBDeviceMonitor: USBMonitoring {
       IORegistryEntryCreateCFProperty(service, key as CFString, kCFAllocatorDefault, 0)?
         .takeRetainedValue()
     }
+    func parentProperty(_ key: String) -> Any? {
+      IORegistryEntrySearchCFProperty(
+        service, kIOServicePlane, key as CFString, kCFAllocatorDefault,
+        IOOptionBits(kIORegistryIterateRecursively | kIORegistryIterateParents))
+    }
     var registryName = [CChar](repeating: 0, count: 128)
     let nameResult = registryName.withUnsafeMutableBufferPointer {
       IORegistryEntryGetName(service, $0.baseAddress!)
@@ -206,10 +211,12 @@ public final class USBDeviceMonitor: USBMonitoring {
     let name =
       property("USB Interface Name") as? String
       ?? (nameResult == KERN_SUCCESS ? String(cString: registryName) : "")
+    let vendorID = (parentProperty("idVendor") as? NSNumber).map { UInt16(truncating: $0) }
     let descriptor = USBInterfaceDescriptor(
       classCode: (property("bInterfaceClass") as? NSNumber)?.intValue ?? -1,
       subclassCode: (property("bInterfaceSubClass") as? NSNumber)?.intValue ?? -1,
-      name: name)
+      name: name,
+      vendorID: vendorID)
     return descriptor.isMTPCandidate
   }
 }

@@ -294,4 +294,47 @@ func TestFastDirectoryTransportFailureDoesNotFallBack(t *testing.T) {
 	if !errors.Is(err, failure) || errors.Is(err, ErrUnsupported) {
 		t.Fatal(err)
 	}
+	_, err = Dates(context.Background(), &fakeDevice{failure: failure}, 1)
+	if !errors.Is(err, failure) || errors.Is(err, ErrUnsupported) {
+		t.Fatal(err)
+	}
+}
+
+func TestProgressiveBrowseSkipsSizeAndModifiedForFiftyThousandObjects(t *testing.T) {
+	dev := &fakeDevice{count: 50000, folderFirst: true, sizeFailure: errors.New("size must not be read")}
+	entries, err := ReadForBrowseWithOptions(context.Background(), dev, true, 65537, 1, nil, false, false,
+		func() ([]transfer.Entry, error) { t.Fatal("unexpected fallback"); return nil, nil })
+	if err != nil || len(entries) != 50000 || dev.calls != 3 {
+		t.Fatalf("entries=%d calls=%d err=%v", len(entries), dev.calls, err)
+	}
+	for _, code := range dev.properties {
+		if code == propertySize || code == propertyModified {
+			t.Fatalf("read skipped property 0x%x", code)
+		}
+	}
+	for _, e := range entries {
+		if e.Name == "" || e.StorageID != 65537 {
+			t.Fatalf("missing browsing metadata: %+v", e)
+		}
+		if e.IsDirectory && (e.Size != 0 || e.Modified != 0) {
+			t.Fatalf("wrong directory placeholder state: %+v", e)
+		}
+		if !e.IsDirectory && (e.Size != -1 || e.Modified != -1) {
+			t.Fatalf("wrong file placeholder state: %+v", e)
+		}
+	}
+}
+
+func TestOnDemandDatesUseOneRequestForFiftyThousandObjects(t *testing.T) {
+	dev := &fakeDevice{count: 50000, modified: "20261022T093000Z"}
+	dates, err := Dates(context.Background(), dev, 1)
+	if err != nil || len(dates) != 50001 || dev.calls != 1 || dev.properties[0] != propertyModified {
+		t.Fatalf("dates=%d calls=%d err=%v", len(dates), dev.calls, err)
+	}
+	want := time.Date(2026, 10, 22, 9, 30, 0, 0, time.UTC).Unix()
+	for _, value := range dates {
+		if value.Modified != want {
+			t.Fatalf("id=%d modified=%d want=%d", value.ID, value.Modified, want)
+		}
+	}
 }

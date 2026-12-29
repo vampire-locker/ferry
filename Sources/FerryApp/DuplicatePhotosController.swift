@@ -24,6 +24,8 @@ final class DuplicatePhotosController: ObservableObject {
   @Published private(set) var phase: Phase = .idle
   @Published private(set) var folder: URL?
   @Published private(set) var recursive = true
+  @Published private(set) var images = true
+  @Published private(set) var videos = true
   @Published private(set) var plan: DuplicatePhotoPlan?
   @Published private(set) var progress = DuplicatePhotoProgress()
   @Published private(set) var result: DuplicateCleanupResult?
@@ -33,6 +35,8 @@ final class DuplicatePhotosController: ObservableObject {
   @Published private(set) var selectedCopies = 0
   @Published private(set) var selectedBytes: Int64 = 0
   @Published private(set) var preferredFolder: URL?
+  @Published private(set) var activeKeepStrategy: DuplicateKeepStrategy?
+  var onSelectFolder: ((URL) -> Void)?
   private var byID: [String: DuplicatePhotoGroup] = [:]
   private var cancellation: PhotoRepairCancellation?
   private var worker: Task<Void, Never>?
@@ -46,11 +50,17 @@ final class DuplicatePhotosController: ObservableObject {
   func selectFolder(_ folder: URL) {
     guard !isBusy, folder.isFileURL else { return }
     self.folder = folder
+    onSelectFolder?(folder)
     scan()
   }
   func setRecursive(_ value: Bool) {
+    setOptions(recursive: value)
+  }
+  func setOptions(recursive: Bool? = nil, images: Bool? = nil, videos: Bool? = nil) {
     guard !isBusy else { return }
-    recursive = value
+    if let recursive { self.recursive = recursive }
+    if let images { self.images = images }
+    if let videos { self.videos = videos }
     plan = nil
     result = nil
     error = nil
@@ -63,16 +73,19 @@ final class DuplicatePhotosController: ObservableObject {
     selectedCopies = 0
     selectedBytes = 0
     preferredFolder = nil
+    activeKeepStrategy = nil
     byID = [:]
   }
 
   func scan() {
-    guard !isBusy, let folder else { return }
+    guard !isBusy, let folder, images || videos else { return }
     let token = PhotoRepairCancellation()
     cancellation = token
     revision += 1
     let revision = revision
     let recursive = recursive
+    let images = images
+    let videos = videos
     let delivery = DuplicateProgressDelivery(self, revision: revision)
     plan = nil
     result = nil
@@ -81,7 +94,9 @@ final class DuplicatePhotosController: ObservableObject {
     resetSelection()
     phase = .scanning
     let work = Task.detached(priority: .utility) {
-      try DuplicatePhotos.scan(folder: folder, recursive: recursive, cancellation: token) {
+      try DuplicatePhotos.scan(
+        folder: folder, recursive: recursive, images: images, videos: videos, cancellation: token
+      ) {
         delivery.send($0)
       }
     }
@@ -136,6 +151,16 @@ final class DuplicatePhotosController: ObservableObject {
       }
     }
     preferredFolder = folder
+    activeKeepStrategy = nil
+    error = nil
+  }
+  func applyKeepStrategy(_ strategy: DuplicateKeepStrategy) {
+    guard phase == .ready, let plan else { return }
+    for group in plan.groups {
+      keepers[group.id] = DuplicatePhotos.chooseKeeper(in: group, strategy: strategy).id
+    }
+    activeKeepStrategy = strategy
+    preferredFolder = nil
     error = nil
   }
   private func updateCounts() {

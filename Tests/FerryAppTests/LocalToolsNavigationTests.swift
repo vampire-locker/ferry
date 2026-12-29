@@ -40,6 +40,9 @@ final class LocalToolsNavigationTests: XCTestCase {
     case .duplicates: model.duplicatePhotos.selectFolder(folder)
     case .archive: model.mediaArchive.selectFolder(folder)
     case .rename: model.mediaRename.selectFolder(folder)
+    case .motionPhotos: model.motionPhotos.selectFolder(folder)
+    case .formatConvert: model.formatConvert.selectFolder(folder)
+    case .folderCleanup: model.folderCleanup.selectFolder(folder)
     }
   }
   private func isBusy(_ tool: LocalTool, model: AppModel) -> Bool {
@@ -48,6 +51,9 @@ final class LocalToolsNavigationTests: XCTestCase {
     case .duplicates: return model.duplicatePhotos.isBusy
     case .archive: return model.mediaArchive.isBusy
     case .rename: return model.mediaRename.isBusy
+    case .motionPhotos: return model.motionPhotos.isBusy
+    case .formatConvert: return model.formatConvert.isBusy
+    case .folderCleanup: return model.folderCleanup.isBusy
     }
   }
 
@@ -84,6 +90,15 @@ final class LocalToolsNavigationTests: XCTestCase {
         XCTAssertEqual(model.mediaRename.plan?.summary.noDate, 1)
         XCTAssertEqual(model.mediaRename.plan?.items.map(\.relativePath), ["20130607_190722.jpg"])
         XCTAssertEqual(model.mediaRename.plan?.items.first?.source, .filename)
+      case .motionPhotos:
+        XCTAssertEqual(model.motionPhotos.plan?.summary.scannedImages, 2)
+        XCTAssertEqual(model.motionPhotos.plan?.summary.androidMotionPhotos, 0)
+      case .formatConvert:
+        XCTAssertEqual(model.formatConvert.plan?.summary.scannedImages, 2)
+        XCTAssertEqual(model.formatConvert.plan?.summary.matchedImages, 0)
+      case .folderCleanup:
+        XCTAssertEqual(model.folderCleanup.plan?.summary.scannedFiles, 2)
+        XCTAssertEqual(model.folderCleanup.plan?.items.isEmpty, true)
       }
       model.selectPage(.downloads)
       model.selectPage(.tools)
@@ -157,7 +172,10 @@ final class LocalToolsNavigationTests: XCTestCase {
         rootView: LocalToolsView(
           selection: Binding(get: { model.selectedLocalTool }, set: { model.selectLocalTool($0) }),
           dates: model.photoDateRepair, duplicates: model.duplicatePhotos,
-          archive: model.mediaArchive, rename: model.mediaRename
+          archive: model.mediaArchive, rename: model.mediaRename,
+          motionPhotos: model.motionPhotos,
+          formatConvert: model.formatConvert,
+          folderCleanup: model.folderCleanup
         )
         .environment(\.locale, L10n.locale).tint(ferryAccent))
       window.contentView = host

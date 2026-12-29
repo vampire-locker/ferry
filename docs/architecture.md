@@ -12,7 +12,12 @@ SwiftUI AppModel → EngineRunner → 独立 ferry-engine 进程
 
 ## 应用层
 
-`Sources/FerryApp` 提供中英文连接引导、存储导航、原生 Table、多选、搜索、下载进度及错误展示。`AppModel` 在 MainActor 更新界面，USB 操作由串行 helper 执行；下载队列允许继续选择、追加任务和浏览缓存目录，新目录读取在完整文件之间安排。
+`Sources/FerryApp` 提供中英文连接引导、存储导航、原生 Table、多选、搜索、目录分类分布条、下载进度及错误展示。`AppModel` 在 MainActor 协调界面状态，按职责拆分为核心壳层与 `AppModel+Connection`、`AppModel+Navigation`、`AppModel+Filtering`、`AppModel+Downloads` 四个领域扩展文件，并将偏好存储、目录 LRU 缓存、筛选缓存与经常访问历史独立解耦至 `AppPreferencesStore`、`DirectoryCacheStore`、`DirectoryFilterCache` 和 `FrequentDirectoriesCoordinator`。`FerryCore` 提供 `ReadOnlyDeviceSource` / `HybridDeviceSource`、`CompositeDeviceMonitor` 与 `CompositeEngineRunner` 多设备源路由层：
+- **Android USB MTP**：`USBDeviceMonitor`（IOKit，显式排除 Apple USB VID `0x05AC`）+ 独立 Go `ferry-engine` 串行 helper（含一次性提权降权初始化与持久化恢复日志）；
+- **iPhone / iPad 相册导出（第二阶段）**：`LiveAppleMediaMonitor`（`ImageCaptureCore` `ICDeviceBrowser`，仅匹配本机 USB Apple 设备 `0x05AC`，被动发现不提前开会话）+ `AppleMediaEngineRunner` + `AppleMediaTransferSession`（严格只读，禁用 `ICDeleteAfterSuccessfulDownload` 且不调用任何删除接口；通过 `AppleMediaLivePhotoMatcher` 按 `sidecarFiles` / `groupUUID` / 同名与时间自动配对实况照片 `.HEIC` + 伴生 `.MOV`，列表折叠为带 `实况` 徽标的单一项目，默认连带无损导出伴生 `.MOV` 到同一目标/归档目录并同步编号；原生支持锁定/信任等待、缩略图、空格 `PHLivePhotoView` 实况预览、协作文件边界下载、直接/批次/年月归档与已有年月目录复用、EXIF 照片创建日期保留、前置跳过/保留两者/跳过/复核后原子替换冲突弹窗、APFS 原子提交/exFAT 复制校验、取消后同会话 `resumeToken` 继续及 SHA-256 传输报告）。
+- 两种后端共享单一活动会话约束：从 Android 切换到 iOS（或反之）前自动释放旧会话；`AppDiagnostics` 输出脱敏诊断摘要。下载队列允许继续选择、追加任务和浏览缓存目录，新目录读取在完整文件之间安排。
+
+左侧边栏支持 `⌘\` 折叠/展开并持久化状态，折叠后移至窗口左缘触发临时悬停展开（Peek）；主窗口采用无边框透明标题栏（`.windowStyle(.hiddenTitleBar)` + `WindowChromeConfigurator` + `WindowDragStrip`），仅将品牌青绿保留于应用徽标、健康连接指示点与小舟进度条，其余按钮、卡片、开关与复选框统一由 `FerryTheme` 提供高对比单色 Zinc 令牌并严格跟随 `NSApp.appearance`。四个本地工具页在未选择文件夹时提供统一的 `FolderDropHeroView` 拖放卡片，已选择文件夹时提供 `SelectedFolderCard`，拖入单个本地目录后立即触发只读扫描预览（拒绝多选或非目录文件，绝不自动修改）。
 
 ### 本地工具导航
 
@@ -88,17 +93,25 @@ ArchiveFileMove 的兼容路径使用目标目录描述符加 O_EXCL/O_NOFOLLOW 
 
 ### 列表选择与排序
 
-列表用原生 Table 的 selection 与 primaryAction 处理单击、多选和双击，名称单元格不安装拦截选择的手势。勾选框、全选和右键下载共用同一组对象 ID。
+列表使用原生 AppKit `NSTableView`（`FileListTableView` + 固定 36 pt 行高 + `visibleEntriesRevision` 增量修订标识）处理单击、多选、双击、右键菜单与列头排序，通过 `FerryFileTableRowView` / `FerryTableRowSelectionView` 直接绘制单色 Zinc 选中背景并彻底消除 SwiftUI `Table` 在 4.5 万级大目录筛选或清除筛选时因 Myers 增量 Diff 造成的主线程卡顿与代理重入警告；名称单元格不安装拦截选择的手势，勾选框通过独立 `NSButton` 直接切换单项，勾选框、全选和右键下载共用同一组对象 ID。
 
-名称、大小、类型、修改日期列分别绑定值 key path 和 AppModel 的 sortOrder，使用 KeyPathComparator 保存字段与升降序。DirectoryOrdering 始终先区分文件夹，再应用列比较器；名称和类型采用本地自然比较，大小和日期按原始数值，最后按自然名称与对象 ID 消除同值的不稳定顺序。文件夹不展示大小，大小排序统一将其视为 0。列排序只处理已读取的数据，列表与网格共用结果及选择对象 ID。
+名称、大小、类型、修改日期列分别绑定值 key path 和 AppModel 的 sortOrder，使用 KeyPathComparator 保存字段与升降序。DirectoryOrdering 始终先区分文件夹，再应用列比较器；名称和类型采用本地自然比较（对纯 ASCII 文件名使用零桥接 UTF-8 自然比较快路径，遇到非 ASCII、前导零宽度并列或标点差异时自动委托 `localizedStandardCompare` 以保持与 Finder 完全一致），大小和日期按原始数值，最后按自然名称与对象 ID 消除同值的不稳定顺序。文件夹不展示大小，大小排序统一将其视为 0。列排序只处理已读取的数据，列表与网格共用结果及选择对象 ID。
 
 表头切换的排序任务在后台执行，合并连续点击并支持取消，设备清空、目录导航、新设备操作及退出时取消旧排序；发布结果前校验排序代次，避免旧结果覆盖新目录或较新的排序。排序期间不阻塞主界面，不额外打开 USB。
 
-首次按大小排序且大小未知时，允许通过串行会话补齐大小后排序；失败须恢复原排序，不能自动循环重试。已有大小时只在本地重排，不重新读取手机。
+首次按大小排序且大小未知时，允许通过串行会话补齐大小后排序；失败须恢复原排序，不能自动循环重试。已有大小时只在本地重排，不重新读取手机。首次按修改日期排序且修改日期尚未完成加载时，若后台 `dates` 正在读取则复用该在途请求并在完成后排序，否则发起串行 `dates` 请求并在失败或取消时恢复原排序。
 
 ### 预览与缩略图
 
-目录栏支持列表与 LazyVGrid 缩略图视图，视图偏好保存在 UserDefaults；两者共用对象 ID 选择、过滤和下载。空格键通过仅作用于浏览窗口的 AppKit 本地事件监听处理，不拦截搜索框等文本编辑器的空格。图片、PDF、RTF 与 Office/OpenDocument 使用系统 QLPreviewView，关闭时调用 close；音频与视频使用 AVPlayerView，提供播放、暂停和拖动，视频额外提供全屏，关闭时暂停并释放 AVPlayerItem，不支持的编码显示本地化提示。
+目录栏支持列表与 LazyVGrid 缩略图视图，视图偏好保存在 UserDefaults；两者共用对象 ID 选择、过滤和下载。空格键通过仅作用于浏览窗口的 AppKit 本地事件监听处理，不拦截搜索框等文本编辑器的空格。普通图片、PDF、RTF 与 Office/OpenDocument 使用系统 QLPreviewView，关闭时调用 close；音频与视频使用 AVPlayerView，提供播放、暂停和拖动，视频额外提供全屏，关闭时暂停并释放 AVPlayerItem，不支持的编码显示本地化提示。对 iPhone 实况照片，预览下载原图及伴生 `.MOV` 至隔离临时目录，使用原生 `PHLivePhotoView`（失败时自动回退至伴生视频播放）并提供动态/静态切换与重播；对 Android 动态照片（单文件内嵌 MP4 的 JPEG），在预览加载后由 `MotionPhotoDetector` / `MotionPhotoConverter` 无损切片提取内嵌 MP4 到同一临时目录播放，并可随时切换查看静态原图，关闭预览自动清理临时文件。
+
+### 动态照片处理（本地工具）
+
+“本地工具 → 动态照片处理”由 `MotionPhotoTool` / `MotionPhotoToolController` / `MotionPhotoToolView` 驱动，纳入五工具互斥与退出计数，不发起手机请求。扫描阶段通过 `LocalImageFiles` 安全规则（跳过隐藏文件、符号链接、照片资料库与应用包）只读检测本地文件夹中的 Android 动态照片（支持 Google Motion Photo V2 `Container:Directory` 含 Ultra HDR GainMap 偏移、MicroVideo V1 `GCamera:MicroVideoOffset`、Samsung `MotionPhoto_Data` / `SEFT` 尾标及验证过完整 ISO BMFF `ftyp`+`moov`+`mdat` 盒链的内嵌 MP4），并统计已成对的 iOS 实况照片（同目录同名图片 + `.MOV`）。预览列表支持单张播放内嵌动态片段。
+
+执行阶段始终不修改、不移动、不删除任何源文件，所有产物以不覆盖编号写入所选文件夹下的独立子目录并保留源文件的创建和修改日期：
+- **转为 Mac 实况照片（`LivePhotos/`）**：通过 ImageIO `CGImageDestinationCopyImageSource` 无像素重编码地为裁剪后的静态 JPEG 写入 `kCGImagePropertyMakerAppleDictionary["17"]` UUID，并通过 AVFoundation 直通封装（优先无重编码 passthrough，保留视频 `preferredTransform` 旋转方向，不兼容轨道再回退 H.264/AAC）输出带有 `com.apple.quicktime.content.identifier` 与 `com.apple.quicktime.still-image-time` 轨道的配套 `.mov`，可直接拖入 macOS「照片」App 播放动态效果。
+- **无损提取内嵌视频（`ExtractedVideos/`）**：按已验证字节偏移直接流式复制原始 MP4 片段（`O_EXCL` + `fsync`），不重新编码。
 
 纯文本与 Markdown、CSV/TSV、日志、JSON、XML、YAML 由 FileTextPreview 在后台读取本地暂存文件的前 1 MiB，支持 UTF-8、带 BOM 的 UTF-16/32 及常见旧编码，截断时提示下载全文。NSScrollView/NSTextView 只读显示并允许复制，Markdown 不进行 HTML 渲染。完整文件仍由 helper 按已有校验流程读取；文本显示上限不改变传输范围。
 
@@ -112,11 +125,11 @@ MediaController 与 AppModel 共用同一个 EngineRunner。网格通过单元�
 
 隐藏文件显示偏好使用 UserDefaults 保存，默认 false。完整目录保留在 `entries`，可见列表仅在目录、搜索词或偏好变化时重新计算并缓存；隐藏或过滤掉的选择会被移除。下载请求携带当前 `showHiddenFiles`，Go 在生成下载计划时递归应用：false 时跳过点号文件和目录，不遍历隐藏目录；true 时包含隐藏项目。搜索只影响当前列表的选择。
 
-DirectoryFilterInput 捕获不可变的目录与筛选条件，单次遍历生成可见数组、对象 ID 集合、隐藏数量和年份选项。年份、月份和类型菜单回调不得同步遍历大目录，仅更新条件并排队，通过主 RunLoop 的 default 模式等待菜单结束跟踪后提交，不使用固定等待；普通大目录搜索合并 60 ms 内的连续输入。年份统计在目录内容、类型与隐藏条件不变时复用，最近 8 组完整筛选结果保存在内存中，目录内容或顺序改变时清空结果缓存。再次切回已缓存条件无需遍历，重复条件不重新发布可见数组。大于 1,000 项目录的其他可见列表刷新也走后台，小目录普通刷新保持同步。筛选代次在新条件、导航、断开和退出时失效，旧计算不得覆盖新目录或新条件。年份选项和数量相同时不重复发布，避免原生菜单重建。
+DirectoryFilterInput 捕获不可变的目录与筛选条件，单次遍历生成可见数组、对象 ID 集合、隐藏数量和年份选项（扩展名识别使用零 `NSString` 桥接的纯 UTF-8 快路径，修改日期尚未加载的文件 `modified == -1` 不误计入“日期未知”）。首次读取或常用目录跳转在后台排序的同一任务内同步完成首次筛选并直接发布，跳过空搜索词的 60 ms 防抖；年份、月份和类型菜单回调不得同步遍历大目录，仅更新条件并排队，通过主 RunLoop 的 default 模式等待菜单结束跟踪后提交，不使用固定等待；普通大目录仅在非空搜索词输入时合并 60 ms 内的连续输入。年份统计在目录内容、类型与隐藏条件不变时复用，最近 8 组完整筛选结果保存在内存中，目录内容或顺序改变时清空结果缓存。再次切回已缓存条件无需遍历，重复条件不重新发布可见数组。大于 1,000 项目录的其他可见列表刷新也走后台，小目录普通刷新保持同步。筛选代次在新条件、导航、断开和退出时失效，旧计算不得覆盖新目录或新条件。年份选项和数量相同时不重复发布，避免原生菜单重建。
 
 筛选期间展示“正在筛选”，文件选择、全选、预览、上下文下载与菜单快捷下载共同禁用，selectedEntries 不提供旧数据；完成后再按新可见 ID 集合保留匹配选择并恢复媒体加载。几何缩略图需求还需通过当前可见 ID 集合校验，不能使用筛选过渡期间的旧单元格。全选复用后台生成的 ID 集合，不在主线程重新遍历目录。
 
-目录读取后，在后台排序时一并建立 DirectoryYearIndex，使用公历与系统时区将正值修改时间映射为年份；索引与目录快照一起缓存，排序和年份切换不重复解析日期。年份选项按隐藏设置及当前媒体类型统计当前目录中的文件，不受搜索词影响，从新到旧排列，并提供“日期未知”。可见列表同时应用年份、媒体类型、搜索与隐藏条件，选择与它取交集；下载仍发送具体对象 ID，无需修改引擎协议。
+目录读取后，在后台排序时一并建立 DirectoryYearIndex（系统当前时区下使用 POSIX `localtime_r` 批量解析，自定义时区回退 `Calendar`），将正值修改时间映射为年份与月份；索引与目录快照一起缓存，排序和年份切换不重复解析日期。年份选项按隐藏设置及当前媒体类型统计当前目录中的文件，不受搜索词影响，从新到旧排列，并提供“日期未知”。可见列表同时应用年份、媒体类型、搜索与隐藏条件，选择与它取交集；下载仍发送具体对象 ID，无需修改引擎协议。
 
 批量属性与逐对象 ObjectInfo 共用 vendored MTP 的 ParseDateTime：无时区的手机日期按 Mac 本地时区解释，假定手机与 Mac 时区相同；明确带 Z 或数值时差的日期保留其时区语义，再转换为 Unix 秒。支持小数秒与设备附加的末尾句点，缺失日期保持未知、非法日期报错。不得先将无时区日期当 UTC 再转换为本地时间，否则晚间文件会跨日、跨月甚至跨年。列表显示、年月筛选及下载文件修改时间均使用同一解析结果，不从文件名或 EXIF 推断日期。手机与 Mac 时区不同时，无时区数据无法恢复手机的实际时区。
 
@@ -142,7 +155,7 @@ BreadcrumbPath 将存储根目录和 folders 的各级路径渲染为按钮；�
 
 ### 本地化与外观
 
-设置窗口包含通用、文件显示、下载、USB 连接和体验与测试分区。通用设置提供跟随系统/简体中文/英文及跟随系统/浅色/深色；语言下次启动生效，外观即时应用。翻译位于 Swift 的 lproj 资源、Go 的嵌入式 JSON 以及系统 InfoPlist.strings，不在界面里按语言编写成对文案；资源与新增语言步骤见 [localization.md](localization.md)。EngineRunner 通过 FERRY_LANGUAGE 环境变量与 helper 对齐语言，不改变 JSON 协议或原始文件名。主窗口、设置与系统控件通过 NSApp.appearance 继承同一外观偏好，不再使用 SwiftUI preferredColorScheme 叠加窗口覆盖；跟随系统时清空应用外观，默认不覆盖系统。
+设置页内嵌于主窗口侧栏（`AppPage.settings`，同时保留 `⌘,` 菜单快捷键直达），分为外观与语言、浏览与下载、USB 连接、体验与测试和关于与诊断五个分区；其中“关于与诊断”提供基于 `AppDiagnostics` 的一键复制脱敏诊断摘要（仅含版本、系统/架构、外观与语言、设备源与连接状态、USB 接管模式、队列数与本地工具运行态，绝不含路径、文件名、设备名称或序列号）。外观提供跟随系统/浅色/深色并即时应用；语言支持跟随系统/简体中文/英文运行时热切换，通过线程安全 `L10n` 与请求可选 `language` 字段同步 UI 与常驻 helper（任务运行中禁止切换以防单次任务混用语言）。翻译位于 Swift 的 lproj 资源、Go 的嵌入式 JSON 以及系统 InfoPlist.strings，并由 `scripts/check_localization.py` 在测试阶段静态校验；资源与新增语言步骤见 [localization.md](localization.md)。主窗口、内嵌设置与系统控件通过 `NSApp.appearance` 和 `FerryTheme` 动态颜色继承同一外观偏好，不使用 SwiftUI preferredColorScheme 叠加窗口覆盖；跟随系统时清空应用外观，默认不覆盖系统。
 
 主窗口使用原生标题栏，不为静态工作模式文字创建工具栏控件，避免系统工具栏背景呈现为输入框。演示模式用主标题旁的橙色图文徽标明确标注，与标题按文字基线对齐；标题行设置最小高度，切换模式不改变标题栏结构。连接、读取和下载状态继续显示在主标题下方。
 
@@ -186,7 +199,7 @@ DownloadDestination 使用 UserDefaults 的 downloadDestinationPath 保存用户
 
 ## 进程协议
 
-默认 CLI 模式接收一个 JSON 请求，执行后退出；应用使用 `--serve` 模式，复用同一个设备与 MTP 会话，串行接收多行请求。支持 `connect`、`list`、`sizes`、`download`、`preview`、`thumbnails`。标准输出每行一个 JSON 事件；标准错误用于原生库诊断。终结事件为 `connected`、`listed`、`sized`、`yielded`、`completed` 或 `error`。`--serve` 模式下成功终结事件之后发送 `ready`，EngineRunner 消费到该标记后才允许下一请求；失败返回 error 并退出，调用方必须消费到 EOF 并等候进程清理。系统接管未获授权用 `error.state: authorization_denied`，停止本次接入的自动重试。
+默认 CLI 模式接收一个 JSON 请求，执行后退出；应用使用 `--serve` 模式，复用同一个设备与 MTP 会话，串行接收多行请求。支持 `connect`、`list`、`sizes`、`dates`、`info`、`download`、`preview`、`thumbnails`。标准输出每行一个 JSON 事件（缓冲 256 KiB 并逐事件 flush）；标准错误用于原生库诊断，同时 `--serve` 模式下 helper 日志通过 `diagnostic` 镜像输出到系统统一日志以便排障。终结事件为 `connected`、`listed`、`sized`、`dated`、`inspected`、`yielded`、`completed` 或 `error`。`--serve` 模式下成功终结事件之后发送 `ready`，EngineRunner（256 KiB 管道读缓冲）消费到该标记后才允许下一请求；失败返回 error 并退出，调用方必须消费到 EOF 并等候进程清理。系统接管未获授权用 `error.state: authorization_denied`，停止本次接入的自动重试。
 
 示例：
 
@@ -198,7 +211,7 @@ DownloadDestination 使用 UserDefaults 的 downloadDestinationPath 保存用户
 
 `diagnostic` 是非终结事件，仅记录日志，不改变 `ready` 或请求终结状态。修改请求或事件时，同步更新 Swift 的 `Sources/FerryCore/Models.swift`、Go 的 `engine/internal/transfer/types.go` 及两端协议测试。
 
-应用快速浏览默认请求 `includeSizes=false`，仅受支持的非根目录省略大小；CLI 省略该字段时仍读取完整元数据。`size=-1` 表示未读取，不得显示为 0 B。`sizes` / `sized` 按对象 ID 完整合并，保留筛选、选择及目录快照；缺失、重复或负值必须整体拒绝，不能部分发布。下载递归 List 与 Info 必须保持完整大小，未知值不得进入空间预检或文件写入。
+应用快速浏览默认请求 `includeSizes=false`，对 Android MTP 非根目录且当前未按修改日期排序/筛选时同时请求 `includeModified=false`，仅执行 3 次批量属性请求（Parent / Name / Format）即刻呈现目录；CLI 或 iOS/演示模式省略该字段时仍读取完整元数据。`size=-1` 表示大小未读取（不得显示为 0 B），`modified=-1` 表示修改日期未读取（列表中显示“读取中…”或“未读取”）。第一阶段目录展示后，若无待执行下载任务，应用在常驻串行会话上自动依次执行三步后台补齐：1）对当前可见列表前最多 32 个未加载文件发送 `info`（单次调用 `GetObjectInfo` 同时获取真实大小与修改日期，返回 `inspected` 并经 `DirectoryMetadata.applying` 局部合并，小目录 ≤ 32 项一步完成并跳过后续全量请求）；2）若仍有未加载修改日期，发送 `dates` 仅读取 `0xdc09` 并经 `DirectoryDates.applying` 完整合并，启用年份与月份筛选（期间不显示不完整的局部年份统计）；3）随后发送 `sizes` 仅读取 `0xdc04`（复用步骤 2 预热后的手机文件系统缓存），自动补齐全部文件大小与分类总容量并写入目录缓存。全程保留原选择，不阻塞滚动、搜索、媒体筛选、多选或发起下载；下载、前台导航和媒体缩略图均按串行会话规则与后台补齐协调，绝不重叠访问 USB。`sizes` / `sized` 与 `dates` / `dated` 按对象 ID 完整合并，缺失、重复或负值必须整体拒绝，不能部分发布。下载递归 List 与 Info 必须保持完整大小与真实修改时间，未知值不得进入空间预检、恢复清单或文件写入（仅尚未开始的入队选择在首次恢复重连定位时容忍 `size=-1` / `modified=-1` 占位）。
 
 `download` 请求的 `showHiddenFiles` 默认为 false，省略时同样跳过隐藏项目。文件数、字节数、空间预检和传输报告均以过滤后的下载计划为准。应用明确发送 `downloadLayout: direct`（默认直接保存）或 `folder`（另建任务目录），并发送 `reportDirectory` 指定应用数据目录；引擎在其下创建独立报告目录。省略 `downloadLayout` 的旧 CLI 保留原有任务目录、`files` 与报告布局及同名拒绝行为。状态/进度事件与协作下载终结事件可携带 `reportPath`；它用于任务页报告查看，不改变终结或 ready 语义。报告新增可选 `output` 标明实际输出位置，项目 `path` 记录自动编号后的真实相对路径。
 

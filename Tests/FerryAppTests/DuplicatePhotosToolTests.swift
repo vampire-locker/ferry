@@ -89,6 +89,46 @@ final class DuplicatePhotosToolTests: XCTestCase {
       try FileManager.default.contentsOfDirectory(atPath: fixture.trash.path), ["photo.jpg"])
   }
 
+  func testSmartKeepStrategyVideoToggleAndQuickLocalFolderReuse() async throws {
+    let fixture = try fixture()
+    try FileManager.default.copyItem(
+      at: fixture.photos.appendingPathComponent("photo.jpg"),
+      to: fixture.photos.appendingPathComponent("photo (1).jpg"))
+    let domain = "ferry-dup-strategy-\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: domain)!
+    defer { defaults.removePersistentDomain(forName: domain) }
+    let model = AppModel(runner: DuplicateToolRunner(), preferences: defaults)
+    defer { model.shutdown() }
+
+    model.setDestination(fixture.root)
+    model.duplicatePhotos.selectFolder(fixture.photos)
+    try await waitUntil { !model.duplicatePhotos.isBusy }
+    XCTAssertEqual(model.duplicatePhotos.phase, .ready)
+    let group = try XCTUnwrap(model.duplicatePhotos.plan?.groups.first)
+
+    model.duplicatePhotos.applyKeepStrategy(.cleanestName)
+    XCTAssertEqual(model.duplicatePhotos.activeKeepStrategy, .cleanestName)
+    XCTAssertEqual(model.duplicatePhotos.keepers[group.id], "photo.jpg")
+
+    model.duplicatePhotos.setOptions(videos: false)
+    XCTAssertFalse(model.duplicatePhotos.videos)
+    XCTAssertNil(model.duplicatePhotos.plan)
+
+    // Quick local folders include download destination + recently scanned tool folder (deduplicated).
+    let quickPaths = model.localToolQuickFolders.map(\.url.standardizedFileURL.path)
+    XCTAssertTrue(quickPaths.contains(fixture.root.standardizedFileURL.path))
+    XCTAssertTrue(quickPaths.contains(fixture.photos.standardizedFileURL.path))
+
+    // Jumping from download completion switches to Local Tools with the folder recorded first.
+    let album = fixture.photos.appendingPathComponent("album")
+    model.openLocalToolsWithFolder(album)
+    XCTAssertEqual(model.selectedPage, .tools)
+    XCTAssertNil(model.selectedLocalTool)
+    XCTAssertEqual(
+      model.recentLocalToolFolders.first?.standardizedFileURL.path,
+      album.standardizedFileURL.path)
+  }
+
   func testToolChoiceIsRememberedAndBusyToolsCannotBeSwitched() async throws {
     let model = AppModel(runner: DuplicateToolRunner())
     defer { model.shutdown() }
