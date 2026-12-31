@@ -2,7 +2,7 @@ import FerryCore
 import SwiftUI
 
 enum LocalTool: CaseIterable, Hashable, Identifiable {
-  case dates, duplicates, archive, rename, motionPhotos, formatConvert, folderCleanup
+  case dates, duplicates, archive, rename, motionPhotos, formatConvert, imageCompress, folderCleanup
   var id: Self { self }
   var title: String {
     switch self {
@@ -12,6 +12,7 @@ enum LocalTool: CaseIterable, Hashable, Identifiable {
     case .rename: return L10n.text("按拍摄时间重命名")
     case .motionPhotos: return L10n.text("动态照片处理")
     case .formatConvert: return L10n.text("格式兼容转换")
+    case .imageCompress: return L10n.text("图片批量压缩")
     case .folderCleanup: return L10n.text("空文件夹与残留清理")
     }
   }
@@ -23,6 +24,8 @@ enum LocalTool: CaseIterable, Hashable, Identifiable {
     case .rename: return L10n.text("优先按拍摄时间命名，支持微信时间戳与实况照片成对保护，同步文件日期。")
     case .motionPhotos: return L10n.text("将 Android 动态 JPG 转为 Mac 实况照片对，或无损提取内嵌 MP4，原文件不变。")
     case .formatConvert: return L10n.text("将 HEIC / WebP 批量转为通用 JPG 或无损 PNG，保留 EXIF 与拍摄日期，原文件不变。")
+    case .imageCompress:
+      return L10n.text("面向博客与摄影相册的离线压缩，支持一键场景预设、AVIF/WebP/JPG、三档 EXIF 隐私控制与实时对比。")
     case .folderCleanup: return L10n.text("扫描空文件夹、.DS_Store / Thumbs.db 等系统残留与 0 字节文件，确认后移入废纸篓。")
     }
   }
@@ -34,6 +37,7 @@ enum LocalTool: CaseIterable, Hashable, Identifiable {
     case .rename: return "square.and.pencil"
     case .motionPhotos: return "livephoto"
     case .formatConvert: return "photo.on.rectangle.angled"
+    case .imageCompress: return "arrow.down.right.and.arrow.up.left.rectangle"
     case .folderCleanup: return "folder.badge.minus"
     }
   }
@@ -77,6 +81,7 @@ struct LocalToolsView: View {
   @ObservedObject var rename: LocalMediaArchiveController
   @ObservedObject var motionPhotos: MotionPhotoToolController
   @ObservedObject var formatConvert: FormatConvertToolController
+  @ObservedObject var imageCompress: ImageCompressToolController
   @ObservedObject var folderCleanup: FolderCleanupToolController
   let quickFolders: [QuickLocalFolder]
 
@@ -88,6 +93,7 @@ struct LocalToolsView: View {
     rename: LocalMediaArchiveController,
     motionPhotos: MotionPhotoToolController? = nil,
     formatConvert: FormatConvertToolController? = nil,
+    imageCompress: ImageCompressToolController? = nil,
     folderCleanup: FolderCleanupToolController? = nil,
     quickFolders: [QuickLocalFolder] = []
   ) {
@@ -98,6 +104,7 @@ struct LocalToolsView: View {
     self.rename = rename
     self.motionPhotos = motionPhotos ?? MotionPhotoToolController()
     self.formatConvert = formatConvert ?? FormatConvertToolController()
+    self.imageCompress = imageCompress ?? ImageCompressToolController()
     self.folderCleanup = folderCleanup ?? FolderCleanupToolController()
     self.quickFolders = quickFolders
   }
@@ -128,6 +135,10 @@ struct LocalToolsView: View {
           FormatConvertToolView(controller: formatConvert, quickFolders: quickFolders) {
             self.selection = nil
           }
+        case .imageCompress:
+          ImageCompressToolView(controller: imageCompress, quickFolders: quickFolders) {
+            self.selection = nil
+          }
         case .folderCleanup:
           FolderCleanupToolView(controller: folderCleanup, quickFolders: quickFolders) {
             self.selection = nil
@@ -142,7 +153,7 @@ struct LocalToolsView: View {
 
   private var isBusy: Bool {
     dates.isBusy || duplicates.isBusy || archive.isBusy || rename.isBusy || motionPhotos.isBusy
-      || formatConvert.isBusy || folderCleanup.isBusy
+      || formatConvert.isBusy || imageCompress.isBusy || folderCleanup.isBusy
   }
 
   private var home: some View {
@@ -178,8 +189,8 @@ struct LocalToolsView: View {
 
         toolSection(
           title: L10n.text("转换与清理"),
-          tools: [.motionPhotos, .formatConvert, .folderCleanup],
-          preferThreeColumns: true)
+          tools: [.imageCompress, .formatConvert, .motionPhotos, .folderCleanup],
+          preferThreeColumns: false)
       }
       .padding(.horizontal, 34)
       .padding(.top, 28)
@@ -292,6 +303,21 @@ struct LocalToolsView: View {
       case .ready: return .ready
       case .scanCancelled: return .stopped
       case .finished: return formatConvert.result?.cancelled == true ? .stopped : .finished
+      }
+    case .imageCompress:
+      if !imageCompress.isBusy
+        && (imageCompress.error != nil || (imageCompress.result?.failed ?? 0) > 0)
+      {
+        return .issue
+      }
+      switch imageCompress.phase {
+      case .idle: return .available
+      case .scanning: return .scanning
+      case .applying: return .converting
+      case .stopping: return .stopping
+      case .ready: return .ready
+      case .scanCancelled: return .stopped
+      case .finished: return imageCompress.result?.cancelled == true ? .stopped : .finished
       }
     case .folderCleanup:
       if !folderCleanup.isBusy

@@ -240,7 +240,7 @@ final class ZoomPanContainerNSView: NSView {
 }
 
 /// Crisp high-DPI CALayer-backed image view hosted inside `ZoomPanContainerNSView`.
-private final class LayerImageContentNSView: NSView {
+final class LayerImageContentNSView: NSView {
   var cgImage: CGImage? {
     didSet {
       layer?.contents = cgImage
@@ -264,9 +264,10 @@ private final class LayerImageContentNSView: NSView {
   }
 }
 
-private struct ZoomableCGImageRepresentable: NSViewRepresentable {
+struct ZoomableCGImageRepresentable: NSViewRepresentable {
   let image: CGImage
   @ObservedObject var zoom: PreviewZoomState
+  var preserveZoomOnSwap: Bool = false
 
   final class Coordinator {
     let imageView = LayerImageContentNSView()
@@ -289,8 +290,20 @@ private struct ZoomableCGImageRepresentable: NSViewRepresentable {
   func updateNSView(_ container: ZoomPanContainerNSView, context: Context) {
     if context.coordinator.imageView.cgImage !== image {
       context.coordinator.imageView.cgImage = image
-      container.contentAspectSize = CGSize(width: image.width, height: image.height)
-      container.resetZoom()
+      let nextAspect = CGSize(width: image.width, height: image.height)
+      if preserveZoomOnSwap {
+        // Preserve exact zoom & pan across original <-> compressed comparison when aspect matches.
+        let prev = container.contentAspectSize
+        let prevRatio = prev.height > 0 ? prev.width / prev.height : 0
+        let nextRatio = nextAspect.height > 0 ? nextAspect.width / nextAspect.height : 0
+        container.contentAspectSize = nextAspect
+        if abs(prevRatio - nextRatio) > 0.05 {
+          container.resetZoom()
+        }
+      } else {
+        container.contentAspectSize = nextAspect
+        container.resetZoom()
+      }
     }
     if context.coordinator.lastRevision != zoom.commandRevision {
       context.coordinator.lastRevision = zoom.commandRevision

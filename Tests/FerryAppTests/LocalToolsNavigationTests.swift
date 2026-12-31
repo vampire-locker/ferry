@@ -42,6 +42,7 @@ final class LocalToolsNavigationTests: XCTestCase {
     case .rename: model.mediaRename.selectFolder(folder)
     case .motionPhotos: model.motionPhotos.selectFolder(folder)
     case .formatConvert: model.formatConvert.selectFolder(folder)
+    case .imageCompress: model.imageCompress.selectFolder(folder)
     case .folderCleanup: model.folderCleanup.selectFolder(folder)
     }
   }
@@ -53,6 +54,7 @@ final class LocalToolsNavigationTests: XCTestCase {
     case .rename: return model.mediaRename.isBusy
     case .motionPhotos: return model.motionPhotos.isBusy
     case .formatConvert: return model.formatConvert.isBusy
+    case .imageCompress: return model.imageCompress.isBusy
     case .folderCleanup: return model.folderCleanup.isBusy
     }
   }
@@ -96,6 +98,9 @@ final class LocalToolsNavigationTests: XCTestCase {
       case .formatConvert:
         XCTAssertEqual(model.formatConvert.plan?.summary.scannedImages, 2)
         XCTAssertEqual(model.formatConvert.plan?.summary.matchedImages, 0)
+      case .imageCompress:
+        XCTAssertEqual(model.imageCompress.plan?.summary.scannedImages, 2)
+        XCTAssertEqual(model.imageCompress.plan?.summary.matchedImages, 2)
       case .folderCleanup:
         XCTAssertEqual(model.folderCleanup.plan?.summary.scannedFiles, 2)
         XCTAssertEqual(model.folderCleanup.plan?.items.isEmpty, true)

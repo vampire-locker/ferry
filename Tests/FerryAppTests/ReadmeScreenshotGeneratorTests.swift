@@ -121,7 +121,7 @@ final class ReadmeScreenshotGeneratorTests: XCTestCase {
     let plist =
       (try PropertyListSerialization.propertyList(from: plistData, format: nil) as? [String: Any])
       ?? [:]
-    let version = plist["CFBundleShortVersionString"] as? String ?? "0.1.0"
+    let version = plist["CFBundleShortVersionString"] as? String ?? "0.2.0"
 
     let fixtureMP4 = URL(fileURLWithPath: #filePath)
       .deletingLastPathComponent()

@@ -67,7 +67,8 @@ struct FerryApp: App {
             model.downloadQueue.currentPendingTaskCount + (model.photoDateRepair.isBusy ? 1 : 0)
               + (model.duplicatePhotos.isBusy ? 1 : 0) + (model.mediaArchive.isBusy ? 1 : 0)
               + (model.mediaRename.isBusy ? 1 : 0) + (model.motionPhotos.isBusy ? 1 : 0)
-              + (model.formatConvert.isBusy ? 1 : 0) + (model.folderCleanup.isBusy ? 1 : 0)
+              + (model.formatConvert.isBusy ? 1 : 0) + (model.imageCompress.isBusy ? 1 : 0)
+              + (model.folderCleanup.isBusy ? 1 : 0)
           }
           model.activate()
         }

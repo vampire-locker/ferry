@@ -29,9 +29,9 @@
   <a href="SECURITY.md">Security</a>
 </p>
 
-Ferry brings **Android USB MTP file export**, **native iPhone / iPad photo & video export (`ImageCaptureCore`)**, and **seven offline Mac photo/video organizer tools** together in one native macOS app: **no mobile companion app, no Android USB debugging, strictly read-only on your phone**, completely offline with zero telemetry.
+Ferry brings **Android USB MTP file export**, **native iPhone / iPad photo & video export (`ImageCaptureCore`)**, and **eight offline Mac photo/video organizer tools** together in one native macOS app: **no mobile companion app, no Android USB debugging, strictly read-only on your phone**, completely offline with zero telemetry.
 
-> **Current version: `0.1.0` local preview** for macOS 14+. Default builds use local ad-hoc signing without Developer ID or Apple notarization (optional formal signing and notarization are supported via environment variables). See [Validation Status](docs/validation.md) for tested scope and boundaries.
+> **Current version: `0.2.0` local preview** for macOS 14+. Default builds use local ad-hoc signing without Developer ID or Apple notarization (optional formal signing and notarization are supported via environment variables). See [Validation Status](docs/validation.md) for tested scope and boundaries.
 
 <p align="center">
   <img src="docs/images/en-browser.jpg" width="900" alt="Ferry — Android USB MTP file browsing and batch export">
@@ -48,8 +48,8 @@ Ferry brings **Android USB MTP file export**, **native iPhone / iPad photo & vid
       <sub><b>iOS Photo Library</b>: Native preview grid with automatic Live Photo pairing and companion <code>.MOV</code> export</sub>
     </td>
     <td align="center" width="50%">
-      <img src="docs/images/en-tools.jpg" alt="Seven offline Mac photo and video organizer tools"><br>
-      <sub><b>Offline Local Tools</b>: Date repair, dedup, archiving, rename, Motion Photos, format converter &amp; cleanup</sub>
+      <img src="docs/images/en-tools.jpg" alt="Eight offline Mac photo and video organizer tools"><br>
+      <sub><b>Offline Local Tools</b>: Date repair, dedup, archiving, rename, batch compressor, format converter, Motion Photos &amp; cleanup</sub>
     </td>
   </tr>
   <tr>
@@ -77,7 +77,7 @@ Ferry brings **Android USB MTP file export**, **native iPhone / iPad photo & vid
 - **Fast Large-Folder Browsing & Cooperative Download Queue**:
   - Native AppKit `NSTableView` (fixed row height, retained across tabs, instant filtering and filter clearing on 45,000+ entries), 3-step progressive Android large-folder loading (instant listing, visible-row sizes & dates first, automatic background dates & sizes with caching), centered thumbnail grid, single-pass category breakdown bar, year/month/media filters, Frequently Visited shortcuts, and zoomable Spacebar preview for photos, Live/Motion Photos, video, audio, documents, and plain text.
   - Cooperative file-boundary queue with concurrent browsing, 64 MiB free-space reserve, atomic no-overwrite APFS commits + SHA-256 verified exFAT copy fallback, interactive Keep Both / Skip / Replace dialogs, manual recovery after cancel or reconnect, and a structured Transfer Report viewer (Overview/Raw toggle, search & status filter, one-click SHA-256 copy, and Reveal in Finder).
-- **7 Offline Mac Organizer Tools (No Phone Required)**:
+- **8 Offline Mac Organizer Tools (No Phone Required)**:
   - Unified drag-and-drop read-only scan preview before making any changes, automatically skipping hidden files, symlinks, hardlinks, app bundles, and Photos libraries.
 - **Native macOS Craftsmanship**:
   - Monochrome Zinc `FerryTheme` (Light / Dark / System), hidden-titlebar chrome, collapsible sidebar (`⌘\`) with edge hover peek, embedded Settings (`⌘,`), live Simplified Chinese / English switching synced across UI and helper, and one-click redacted diagnostics copy.
@@ -96,6 +96,7 @@ Ferry brings **Android USB MTP file export**, **native iPhone / iPad photo & vid
 | Rename media to `IMG_` / `VID_` by capture time & sync dates | **Local Tools → Rename by Capture Time** (keeps Live Photo `.MOV` paired with `IMG_`, supports WeChat timestamps & preserves EXIF) |
 | Find byte-identical duplicate photos & videos safely | **Local Tools → Duplicate Media Organizer** (full SHA-256, read-only preview, smart keep rules; copies moved to macOS Trash only) |
 | Batch convert HEIC / WebP for Windows, USB drives, or older apps | **Local Tools → Format Converter** (high-quality JPG or lossless PNG, preserves EXIF & dates; originals untouched) |
+| Batch compress photos for blogs, CDNs, and photo galleries with EXIF control | **Local Tools → Batch Image Compressor** (one-click presets, AVIF/WebP/JPG/Original, 3-tier EXIF privacy & live zoom comparison; originals untouched) |
 | Clean up leftover empty folders and `.DS_Store` / `Thumbs.db` junk | **Local Tools → Folder & Junk Cleanup** (re-verifies emptiness deepest-first, unchecked by default; Trash-only) |
 
 ### Try Without a Phone (Demo Mode)

@@ -113,6 +113,13 @@ ArchiveFileMove 的兼容路径使用目标目录描述符加 O_EXCL/O_NOFOLLOW 
 - **转为 Mac 实况照片（`LivePhotos/`）**：通过 ImageIO `CGImageDestinationCopyImageSource` 无像素重编码地为裁剪后的静态 JPEG 写入 `kCGImagePropertyMakerAppleDictionary["17"]` UUID，并通过 AVFoundation 直通封装（优先无重编码 passthrough，保留视频 `preferredTransform` 旋转方向，不兼容轨道再回退 H.264/AAC）输出带有 `com.apple.quicktime.content.identifier` 与 `com.apple.quicktime.still-image-time` 轨道的配套 `.mov`，可直接拖入 macOS「照片」App 播放动态效果。
 - **无损提取内嵌视频（`ExtractedVideos/`）**：按已验证字节偏移直接流式复制原始 MP4 片段（`O_EXCL` + `fsync`），不重新编码。
 
+### 图片批量压缩（本地工具）
+
+“本地工具 → 图片批量压缩”由 `ImageCompressTool` / `WebPEncoder` / `ImageCompressToolController` / `ImageCompressToolView` 驱动，纳入八工具互斥与退出计数，不发起手机请求。
+- **多编码器与离线 WebP 静态链接**：AVIF（`public.avif`）、JPG（`public.jpeg`）、HEIC（`public.heic`）与 PNG（`public.png`）使用 macOS 14+ 原生 ImageIO 硬件编码；WebP 由 `scripts/prepare-deps.sh` 从官方源码编译并校验 SHA-256 的静态库 `libwebp` + `libwebpmux` + `libsharpyuv`（BSD-3-Clause，经 `CLibWebP` 系统模块桥接）完全离线编码，启用 `use_sharp_yuv` 与摄影预设，并通过 `WebPMuxSetChunk` 写入 `ICCP` 色彩配置及经 ImageIO 序列化提取的清洗后 `EXIF` TIFF 块。
+- **三档 EXIF 与方向/色域保护**：缩放或非正向 `Orientation` 时先通过 `CGImageSourceCreateThumbnailAtIndex(..., WithTransform: true)` 将旋转方向烘焙进像素并将输出方向归一为 `1`；`stripAll` 剔除全部拍摄与定位元数据仅留 ICC 色彩配置，`keepCameraStripGPS` 保留 `{TIFF}` / `{Exif}` / `{ExifAux}` 与非位置 `{IPTC}`、显式移除 `{GPS}` 与专有 MakerNotes，`keepAll` 完整保留。
+- **场景预设、实时试压与非破坏提交**：提供 4 套场景预设（摄影博客相册 / 摄影博客配图 / 网页图床通用 / 高清原尺寸轻压），改非结构选项时原地同步计划不丢勾选；`previewSingle` 在内存执行真实编码并反解输出字节，在 `ImageCompressComparisonLightbox` 中复用 `ZoomableCGImageRepresentable(preserveZoomOnSwap: true)` 保持缩放/平移位置切换原图与压缩后，并展示反解出的真实 EXIF/GPS/ICC 核验状态。批量执行默认输出至 `Compressed/`，支持自定义目标目录（拒绝与源目录相同、照片资料库或符号链接），按 `O_EXCL` + `fsync` + `renameatx_np(RENAME_EXCL)`（含 exFAT 回退）自动编号提交，绝不修改或覆盖原图。
+
 纯文本与 Markdown、CSV/TSV、日志、JSON、XML、YAML 由 FileTextPreview 在后台读取本地暂存文件的前 1 MiB，支持 UTF-8、带 BOM 的 UTF-16/32 及常见旧编码，截断时提示下载全文。NSScrollView/NSTextView 只读显示并允许复制，Markdown 不进行 HTML 渲染。完整文件仍由 helper 按已有校验流程读取；文本显示上限不改变传输范围。
 
 RemoteEntry.isPreviewable 对齐 helper 的 PreviewKind，包含图片、视频、音频及支持的文档；isThumbnailEligible 和 MediaKind 仅包含图片/视频，几何需求与缩略图队列使用后者，不能因扩展空格预览就自动下载文档或音频。选择未知格式也可打开说明界面，但客户端不发起读取；helper 同样拒绝未列入预览白名单的格式，目录不支持预览。

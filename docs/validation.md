@@ -1,10 +1,15 @@
 # 验证状态
 
-更新日期：2026-12-29。当前为 0.1.0 本地预览版，最低部署目标为 macOS 14。已有开发验证环境为 macOS 26.2 / Apple Silicon、Swift 6.2.3、Go 1.26.4、libusb 1.0.29。
+更新日期：2026-12-31。当前为 0.2.0 本地预览版，最低部署目标为 macOS 14。已有开发验证环境为 macOS 26.2 / Apple Silicon、Swift 6.2.3、Go 1.26.4、libusb 1.0.29、libwebp 1.6.0。
 
 本文汇总已有验证结果与边界。模拟设备、原生界面和真机检查分别记录，不能相互替代，也不代表所有 Android 手机均兼容。真机下载结论包含用户实际使用后的内容核对确认。
 
 ## 自动化验证
+
+2026-12-31 新增第 8 款离线本地工具「图片批量压缩」（`ImageCompressTool` + 静态链接 `libwebp 1.6.0`）：
+- **编码器与依赖构建**：`scripts/prepare-deps.sh` 新增官方 `libwebp 1.6.0`（BSD-3-Clause，固定版本 + SHA-256 校验，前置标准 POSIX 工具路径避免三方 SDK 遮蔽 `diff`）静态编译安装 `libwebp.a`、`libwebpmux.a` 与 `libsharpyuv.a`，通过 `CLibWebP` 桥接至 `FerryCore`；启用 `WEBP_PRESET_PHOTO`、`use_sharp_yuv` 与 `WebPMuxSetChunk` 写入 `ICCP` 与清洗后 `EXIF` TIFF 块；AVIF / JPG / HEIC / PNG 使用 macOS 14+ 原生 ImageIO 编码。
+- **场景预设、三档 EXIF 与实时试压对比**：内置 4 套一键场景预设（摄影博客相册 / 摄影博客配图 / 网页图床通用 / 高清原尺寸轻压）与自定义回退；缩放或非正向 `Orientation` 先烘焙旋转方向并将输出方向归一为 `1`，始终保留 ICC 色彩配置；支持「清除全部 EXIF / 保留拍摄参数仅清除 GPS（并剔除 IPTC 位置字段）/ 完整保留 EXIF」三档策略、可选长边缩图（仅缩小不放大）、体积变大跳过、默认独立子目录 `Compressed/` 与自定义输出目录（拒绝与源目录相同、照片资料库或应用包），以及内存级单张实时试压对比灯箱（保持缩放/平移位置切换原图与压缩后，并从压缩输出字节反解核验 EXIF/GPS/ICC）。
+- **模拟验证范围**：新增 `ImageCompressToolTests`（5 项核心测试）与 `ImageCompressToolAppTests`（1 项控制器与浅/深色灯箱渲染测试），更新 `LocalToolsNavigationTests` 覆盖全部 8 款本地工具；全部使用临时目录中的合成 Display P3 图像与模拟元数据，覆盖 4 套预设切换、Orientation 6 旋转烘焙、Display P3 ICC 保留、WebP 与 AVIF 三档 EXIF/GPS 校验（含 AVIF EXIF 位于前 64 KiB 以兼容 R2 Range 读取）、只缩不放、跳过变大项、自定义目录防同源与 `(1)` 非覆盖编号、隐藏文件与符号链接跳过，以及单张实时试压零落盘。用户已在实机前台体验并确认「图片批量压缩」功能正常。
 
 2026-12-29 完成 Android MTP 大目录（4.5 万级文件）全链路读取与界面渲染性能优化：
 - **底层 USB 与 Go 解码优化**：vendored `go-mtpfs/mtp` `bulkRead` 读缓冲由 32 KiB 提升至 256 KiB（对齐 USB 512/1024 字节包并保持短包/ZLP 终止语义，见 `engine/vendor/README.ferry.md`）；`directory/properties.go` 重写为零反射小端字节切片解码（ASCII 栈快速路径 + UTF-16LE 慢路径），显著降低 4.5 万+ 属性条目的堆分配与 GC 开销；`ferry-engine` stdout 使用 256 KiB 缓冲并逐事件 flush，普通免密 `--serve` 模式同步将阶段耗时日志镜像到 `diagnostic`（系统统一日志）。

@@ -108,6 +108,7 @@ final class AppModel: ObservableObject {
   let mediaRename = LocalMediaArchiveController(operation: .renameMedia)
   let motionPhotos = MotionPhotoToolController()
   let formatConvert = FormatConvertToolController()
+  let imageCompress = ImageCompressToolController()
   let folderCleanup = FolderCleanupToolController()
   @Published private(set) var selectedLocalTool: LocalTool?
   @Published private(set) var recentLocalToolFolders: [URL] = []
@@ -322,6 +323,7 @@ final class AppModel: ObservableObject {
     mediaRename.onSelectFolder = { [weak self] url in self?.recordRecentLocalToolFolder(url) }
     motionPhotos.onSelectFolder = { [weak self] url in self?.recordRecentLocalToolFolder(url) }
     formatConvert.onSelectFolder = { [weak self] url in self?.recordRecentLocalToolFolder(url) }
+    imageCompress.onSelectFolder = { [weak self] url in self?.recordRecentLocalToolFolder(url) }
     folderCleanup.onSelectFolder = { [weak self] url in self?.recordRecentLocalToolFolder(url) }
     synchronizeDownloads()
   }
@@ -377,6 +379,7 @@ final class AppModel: ObservableObject {
     if mediaRename.isBusy { return "rename" }
     if motionPhotos.isBusy { return "motionPhotos" }
     if formatConvert.isBusy { return "formatConvert" }
+    if imageCompress.isBusy { return "imageCompress" }
     if folderCleanup.isBusy { return "folderCleanup" }
     return nil
   }
@@ -440,6 +443,7 @@ final class AppModel: ObservableObject {
         !mediaRename.isBusy || tool == .rename,
         !motionPhotos.isBusy || tool == .motionPhotos,
         !formatConvert.isBusy || tool == .formatConvert,
+        !imageCompress.isBusy || tool == .imageCompress,
         !folderCleanup.isBusy || tool == .folderCleanup
       else { return }
     }
@@ -584,6 +588,7 @@ final class AppModel: ObservableObject {
     mediaRename.shutdown()
     motionPhotos.shutdown()
     formatConvert.shutdown()
+    imageCompress.shutdown()
     folderCleanup.shutdown()
     downloadQueue.shutdown()
     cancelFiltering()

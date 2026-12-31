@@ -1,0 +1,7 @@
+module CLibWebP [system] {
+  header "shim.h"
+  link "webpmux"
+  link "webp"
+  link "sharpyuv"
+  export *
+}

@@ -41,6 +41,7 @@ struct ContentView: View {
                 archive: model.mediaArchive, rename: model.mediaRename,
                 motionPhotos: model.motionPhotos,
                 formatConvert: model.formatConvert,
+                imageCompress: model.imageCompress,
                 folderCleanup: model.folderCleanup,
                 quickFolders: model.localToolQuickFolders)
             } else if model.selectedPage == .settings {
