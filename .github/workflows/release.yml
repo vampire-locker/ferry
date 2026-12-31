@@ -23,6 +23,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: engine/go.mod
+          cache: false
       - name: 校验版本与标签
         env:
           RELEASE_TAG: ${{ github.ref_name }}

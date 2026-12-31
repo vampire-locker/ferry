@@ -108,6 +108,11 @@ struct ImageCompressToolView: View {
                 .font(.system(size: 11.5))
                 .foregroundStyle(FerryTheme.muted)
                 .fixedSize(horizontal: false, vertical: true)
+              if controller.options.format == .avif && !ImageCompressTool.isAVIFEncodingSupported {
+                FerryNoticeBanner(
+                  message: L10n.text("当前 Mac 或虚拟机不支持系统原生 AVIF 编码，请改选 WebP 或 JPG。")
+                )
+              }
             }
 
             Rectangle().fill(FerryTheme.subtleBorder).frame(height: 1)

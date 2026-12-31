@@ -1035,3 +1035,4 @@
 "面向博客与摄影相册的离线压缩，支持一键场景预设、AVIF/WebP/JPG、三档 EXIF 隐私控制与实时对比。" = "Offline compression for blogs & photo galleries with scene presets, AVIF/WebP/JPG, 3-tier EXIF privacy, and live comparison.";
 "高清原尺寸轻压" = "High-Res Light Compress";
 "默认输出到源文件夹下的 Compressed 子目录" = "Defaults to the Compressed subfolder inside the source folder";
+"当前 Mac 或虚拟机不支持系统原生 AVIF 编码，请改选 WebP 或 JPG。" = "This Mac or virtual machine does not support native AVIF encoding. Please choose WebP or JPG instead.";

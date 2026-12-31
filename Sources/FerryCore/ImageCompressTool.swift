@@ -396,6 +396,27 @@ public enum ImageCompressTool {
   private static let maxNumberedAttempts = 10_000
   private static let maxPreviewDimension = 4096
 
+  /// Probes once per process whether this Mac's ImageIO can actually finalize a `public.avif`
+  /// encode. macOS Virtualization.framework VMs (including GitHub Actions `macos-15` runners)
+  /// and some Intel Macs advertise `public.avif` in `CGImageDestinationCopyTypeIdentifiers()`
+  /// yet fail inside `CGImageDestinationFinalize` when AV1/IOSurface encoding is unavailable.
+  public static let isAVIFEncodingSupported: Bool = {
+    let cs = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+    guard
+      let ctx = CGContext(
+        data: nil, width: 16, height: 16, bitsPerComponent: 8, bytesPerRow: 64, space: cs,
+        bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue),
+      let img = ctx.makeImage()
+    else { return false }
+    let buffer = NSMutableData()
+    guard
+      let dest = CGImageDestinationCreateWithData(buffer, "public.avif" as CFString, 1, nil)
+    else { return false }
+    CGImageDestinationAddImage(
+      dest, img, [kCGImageDestinationLossyCompressionQuality: 0.8] as CFDictionary)
+    return CGImageDestinationFinalize(dest) && buffer.length > 0
+  }()
+
   public static let supportedInputExtensions: Set<String> = [
     "jpg", "jpeg", "png", "heic", "heif", "hif", "webp", "avif", "tiff", "tif", "bmp",
   ]
@@ -994,6 +1015,9 @@ public enum ImageCompressTool {
         quality: Float(ImageCompressOptions.clampQuality(options.qualityPercent)),
         exifProperties: options.exifPolicy == .stripAll ? nil : metadataProps)
     case .avif, .jpeg, .heic, .png:
+      if encoder == .avif && !isAVIFEncodingSupported {
+        throw EngineFailure(L10n.text("当前 Mac 或虚拟机不支持系统原生 AVIF 编码，请改选 WebP 或 JPG。"))
+      }
       guard let utType = encoder.utTypeIdentifier else {
         throw EngineFailure(L10n.text("不支持的目标编码格式。"))
       }

@@ -25,6 +25,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: engine/go.mod
+          cache: false
       - name: 准备构建工具
         env:
           HOMEBREW_NO_AUTO_UPDATE: 1

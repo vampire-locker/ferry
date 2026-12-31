@@ -206,7 +206,61 @@ final class ImageCompressToolTests: XCTestCase {
     XCTAssertEqual(try Data(contentsOf: sourceURL), originalBytes)
   }
 
+  func testResizeDownOnlyPreservesHeaderExifStripsGPSAndIgnoresCompressedSubfolder() throws {
+    let root = try makeTempDir("jpeg-resize")
+    let bigURL = root.appendingPathComponent("landscape_big.jpg")
+    let smallURL = root.appendingPathComponent("small_frame.jpg")
+    try writeSyntheticPhoto(
+      to: bigURL, width: 3200, height: 2000, quality: 0.98, includeEXIF: true, includeGPS: true)
+    try writeSyntheticPhoto(
+      to: smallURL, width: 800, height: 600, quality: 0.98, includeEXIF: true, includeGPS: true)
+
+    let opts = ImageCompressOptions(
+      format: .jpeg, qualityPercent: 85, maxLongEdge: .px2560, exifPolicy: .keepCameraStripGPS,
+      skipIfLarger: false)
+    let plan = try ImageCompressTool.scan(
+      folder: root, options: opts, cancellation: PhotoRepairCancellation())
+    XCTAssertEqual(plan.items.count, 2)
+    let res = try ImageCompressTool.apply(
+      plan, selectedIDs: Set(plan.items.map(\.id)), cancellation: PhotoRepairCancellation())
+    XCTAssertEqual(res.succeeded, 2)
+    XCTAssertEqual(res.failed, 0)
+    XCTAssertLessThan(res.outputBytes, res.originalBytes)
+
+    let bigJPG = try Data(contentsOf: root.appendingPathComponent("Compressed/landscape_big.jpg"))
+    let smallJPG = try Data(contentsOf: root.appendingPathComponent("Compressed/small_frame.jpg"))
+
+    // Verify downscale to 2560x1600 and NO upscale on 800x600
+    let bigSrc = try XCTUnwrap(CGImageSourceCreateWithData(bigJPG as CFData, nil))
+    let bigProps = try XCTUnwrap(
+      CGImageSourceCopyPropertiesAtIndex(bigSrc, 0, nil) as? [CFString: Any])
+    XCTAssertEqual(bigProps[kCGImagePropertyPixelWidth] as? Int, 2560)
+    XCTAssertEqual(bigProps[kCGImagePropertyPixelHeight] as? Int, 1600)
+
+    let smallSrc = try XCTUnwrap(CGImageSourceCreateWithData(smallJPG as CFData, nil))
+    let smallProps = try XCTUnwrap(
+      CGImageSourceCopyPropertiesAtIndex(smallSrc, 0, nil) as? [CFString: Any])
+    XCTAssertEqual(smallProps[kCGImagePropertyPixelWidth] as? Int, 800)
+    XCTAssertEqual(smallProps[kCGImagePropertyPixelHeight] as? Int, 600)
+
+    // Verify EXIF preserved near header (within first 64 KiB for R2 Range reads) and GPS stripped
+    let exifOffset = bigJPG.range(of: Data("Exif".utf8))?.lowerBound
+    XCTAssertNotNil(exifOffset)
+    XCTAssertLessThan(exifOffset ?? Int.max, 65536)
+    let inspected = ImageCompressTool.inspectOutputMetadata(data: bigJPG)
+    XCTAssertFalse(inspected.hasGPS)
+    XCTAssertTrue(inspected.badges.contains(where: { $0.contains("X-T5") }))
+
+    // Rescanning source folder must ignore Compressed/ output subfolder
+    let rescan = try ImageCompressTool.scan(
+      folder: root, options: opts, cancellation: PhotoRepairCancellation())
+    XCTAssertEqual(rescan.items.count, 2)
+  }
+
   func testAVIFBlogGalleryPresetResizesDownOnlyPreservesHeaderExifAndStripsGPS() throws {
+    guard ImageCompressTool.isAVIFEncodingSupported else {
+      throw XCTSkip("Current macOS host/VM does not support native ImageIO AVIF encoding")
+    }
     let root = try makeTempDir("avif-gallery")
     let bigURL = root.appendingPathComponent("landscape_big.jpg")
     let smallURL = root.appendingPathComponent("small_frame.jpg")
