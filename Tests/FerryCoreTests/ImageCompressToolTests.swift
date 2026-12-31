@@ -26,30 +26,65 @@ final class ImageCompressToolTests: XCTestCase {
     includeEXIF: Bool = true,
     includeGPS: Bool = true,
     displayP3: Bool = true,
-    hasAlpha: Bool = false
+    hasAlpha: Bool = false,
+    highDetail: Bool = false
   ) throws {
     let cs =
       displayP3
       ? (CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpaceCreateDeviceRGB())
       : (CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB())
     let alphaInfo: CGImageAlphaInfo = hasAlpha ? .premultipliedLast : .noneSkipLast
-    guard
-      let ctx = CGContext(
-        data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
-        space: cs, bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | alphaInfo.rawValue)
-    else {
-      XCTFail("Failed to allocate synthetic image context")
-      return
+    var pixelStorage: [UInt8]? = nil
+    let img: CGImage
+    if highDetail {
+      // Deterministic photographic-like gradient + fine grain so lossy compression shrinks reliably
+      // across every macOS ImageIO encoder version (macOS 14 / 15 / 26).
+      var pixels = [UInt8](repeating: 255, count: width * height * 4)
+      var state: UInt64 = 0x9E37_79B9_7F4A_7C15
+      for y in 0..<height {
+        let fy = (y * 255) / max(1, height - 1)
+        for x in 0..<width {
+          state = state &* 6364136223846793005 &+ 1442695040888963407
+          let grain = Int((state >> 58) & 0x3F) - 32
+          let fx = (x * 255) / max(1, width - 1)
+          let idx = (y * width + x) * 4
+          pixels[idx] = UInt8(clamping: fx + grain)
+          pixels[idx + 1] = UInt8(clamping: fy + grain)
+          pixels[idx + 2] = UInt8(clamping: ((fx + fy) / 2) + grain)
+          pixels[idx + 3] = hasAlpha ? 220 : 255
+        }
+      }
+      pixelStorage = pixels
+      let provider = try XCTUnwrap(CGDataProvider(data: Data(pixels) as CFData))
+      img = try XCTUnwrap(
+        CGImage(
+          width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
+          bytesPerRow: width * 4, space: cs,
+          bitmapInfo: CGBitmapInfo(
+            rawValue: CGBitmapInfo.byteOrder32Big.rawValue | alphaInfo.rawValue),
+          provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent))
+      _ = pixelStorage
+    } else {
+      guard
+        let ctx = CGContext(
+          data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+          space: cs, bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | alphaInfo.rawValue)
+      else {
+        XCTFail("Failed to allocate synthetic image context")
+        return
+      }
+      // Paint smooth gradient + fine pattern so lossy compression produces meaningful savings.
+      for row in stride(from: 0, to: height, by: 8) {
+        let t = CGFloat(row) / CGFloat(max(1, height))
+        ctx.setFillColor(
+          red: 0.15 + 0.7 * t, green: 0.25 + 0.5 * (1 - t), blue: 0.65,
+          alpha: hasAlpha ? 0.85 : 1.0)
+        ctx.fill(CGRect(x: 0, y: row, width: width, height: 8))
+      }
+      ctx.setFillColor(red: 0.92, green: 0.32, blue: 0.18, alpha: 1)
+      ctx.fill(CGRect(x: width / 5, y: height / 4, width: width / 3, height: height / 2))
+      img = try XCTUnwrap(ctx.makeImage())
     }
-    // Paint smooth gradient + fine pattern so lossy compression produces meaningful savings.
-    for row in stride(from: 0, to: height, by: 8) {
-      let t = CGFloat(row) / CGFloat(max(1, height))
-      ctx.setFillColor(red: 0.15 + 0.7 * t, green: 0.25 + 0.5 * (1 - t), blue: 0.65, alpha: hasAlpha ? 0.85 : 1.0)
-      ctx.fill(CGRect(x: 0, y: row, width: width, height: 8))
-    }
-    ctx.setFillColor(red: 0.92, green: 0.32, blue: 0.18, alpha: 1)
-    ctx.fill(CGRect(x: width / 5, y: height / 4, width: width / 3, height: height / 2))
-    let img = try XCTUnwrap(ctx.makeImage())
 
     var props: [CFString: Any] = [
       kCGImagePropertyOrientation: orientation
@@ -211,9 +246,11 @@ final class ImageCompressToolTests: XCTestCase {
     let bigURL = root.appendingPathComponent("landscape_big.jpg")
     let smallURL = root.appendingPathComponent("small_frame.jpg")
     try writeSyntheticPhoto(
-      to: bigURL, width: 3200, height: 2000, quality: 0.98, includeEXIF: true, includeGPS: true)
+      to: bigURL, width: 3200, height: 2000, quality: 0.98, includeEXIF: true, includeGPS: true,
+      highDetail: true)
     try writeSyntheticPhoto(
-      to: smallURL, width: 800, height: 600, quality: 0.98, includeEXIF: true, includeGPS: true)
+      to: smallURL, width: 800, height: 600, quality: 0.98, includeEXIF: true, includeGPS: true,
+      highDetail: true)
 
     let opts = ImageCompressOptions(
       format: .jpeg, qualityPercent: 85, maxLongEdge: .px2560, exifPolicy: .keepCameraStripGPS,
@@ -265,9 +302,11 @@ final class ImageCompressToolTests: XCTestCase {
     let bigURL = root.appendingPathComponent("landscape_big.jpg")
     let smallURL = root.appendingPathComponent("small_frame.jpg")
     try writeSyntheticPhoto(
-      to: bigURL, width: 3200, height: 2000, quality: 0.98, includeEXIF: true, includeGPS: true)
+      to: bigURL, width: 3200, height: 2000, quality: 0.98, includeEXIF: true, includeGPS: true,
+      highDetail: true)
     try writeSyntheticPhoto(
-      to: smallURL, width: 800, height: 600, quality: 0.98, includeEXIF: true, includeGPS: true)
+      to: smallURL, width: 800, height: 600, quality: 0.98, includeEXIF: true, includeGPS: true,
+      highDetail: true)
 
     var opts = ImageCompressOptions()
     opts.applyPreset(.blogGallery)  // AVIF 88%, 2560px, keepCameraStripGPS
